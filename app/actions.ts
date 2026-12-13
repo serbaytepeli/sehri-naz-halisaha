@@ -1,0 +1,125 @@
+'use server';
+
+import { revalidatePath } from 'next/cache';
+import { redirect } from 'next/navigation';
+import { safeEqual, verifyPassword } from '@/lib/crypto';
+import { db, errorMessage, must, UserError } from '@/lib/db';
+import { clearSessions, clientKey, getViewer, setSession } from '@/lib/session';
+import { fromLocalInput, normalizeName, normalizePhone, type Team } from '@/lib/utils';
+
+export type State = { error?: string; ok?: string } | null;
+
+const str = (fd: FormData, key: string) => String(fd.get(key) ?? '');
+const id = (fd: FormData) => {
+  const n = Number(fd.get('id'));
+  if (!Number.isSafeInteger(n) || n <= 0) throw new UserError('Geçersiz kayıt.');
+  return n;
+};
+
+async function rateLimit(key: string, max: number, windowSeconds: number) {
+  const allowed = must(await db().rpc('hit_rate_limit', { p_key: key, p_max: max, p_window_seconds: windowSeconds }));
+  if (!allowed) throw new UserError('Çok fazla deneme yapıldı. Lütfen biraz sonra tekrar deneyin.');
+}
+
+export async function playerLogin(_: State, fd: FormData): Promise<State> {
+  const first = normalizeName(str(fd, 'first_name'));
+  const last = normalizeName(str(fd, 'last_name'));
+  const phone = normalizePhone(str(fd, 'phone'));
+  if (!first || !last) return { error: 'Ad ve soyad yalnızca harflerden oluşmalıdır.' };
+  if (!phone) return { error: 'Geçerli bir cep telefonu numarası girin (ör. 0532 123 45 67).' };
+  try {
+    await rateLimit(await clientKey('player'), 20, 600);
+    const playerId = must(await db().rpc('player_login', { p_first: first, p_last: last, p_phone: phone }));
+    await setSession('player', playerId);
+  } catch (e) {
+    return { error: errorMessage(e) };
+  }
+  redirect('/');
+}
+
+export async function adminLogin(_: State, fd: FormData): Promise<State> {
+  const { ADMIN_USERNAME: user, ADMIN_PASSWORD_HASH: hash } = process.env;
+  if (!user || !hash) return { error: 'Admin hesabı yapılandırılmamış.' };
+  try {
+    await rateLimit(await clientKey('admin'), 5, 900);
+    await rateLimit('admin:all', 50, 3600);
+    // Kullanıcı adı yanlış olsa da şifre kontrolü yapılır (zamanlama farkı oluşmasın).
+    const passwordOk = verifyPassword(str(fd, 'password'), hash);
+    if (!safeEqual(str(fd, 'username'), user) || !passwordOk) return { error: 'Kullanıcı adı veya şifre hatalı.' };
+    await setSession('admin');
+  } catch (e) {
+    return { error: errorMessage(e) };
+  }
+  redirect('/admin');
+}
+
+export async function logout() {
+  await clearSessions();
+  redirect('/hesap');
+}
+
+/** Her admin işlemi sunucu tarafında admin oturumu ile doğrulanır. */
+async function admin(fn: () => Promise<unknown>): Promise<State> {
+  if (!(await getViewer()).admin) return { error: 'Bu işlem için admin girişi gerekir.' };
+  try {
+    await fn();
+  } catch (e) {
+    return { error: errorMessage(e) };
+  }
+  revalidatePath('/', 'layout');
+  return { ok: 'Kaydedildi.' };
+}
+
+function matchDate(fd: FormData): string {
+  const d = fromLocalInput(str(fd, 'match_date'));
+  if (!d) throw new UserError('Geçerli bir tarih ve saat girin.');
+  return d.toISOString();
+}
+
+export async function createMatch(_: State, fd: FormData) {
+  return admin(async () => must(await db().from('matches').insert({ match_date: matchDate(fd) })));
+}
+
+export async function updateMatchDate(_: State, fd: FormData) {
+  return admin(async () => must(await db().from('matches').update({ match_date: matchDate(fd) }).eq('id', id(fd))));
+}
+
+export async function setMatchStatus(_: State, fd: FormData) {
+  return admin(async () => {
+    const [from, to] = str(fd, 'status') === 'CANCELLED' ? ['SCHEDULED', 'CANCELLED'] : ['CANCELLED', 'SCHEDULED'];
+    const rows = must(await db().from('matches').update({ status: to }).eq('id', id(fd)).eq('status', from).select('id'));
+    if (!rows.length) throw new UserError('Maç durumu değiştirilemedi.');
+  });
+}
+
+export async function saveRoster(_: State, fd: FormData) {
+  return admin(async () => {
+    const teams: Record<Team, number[]> = { BLUE: [], ORANGE: [], SUBSTITUTE: [] };
+    for (const [key, value] of fd.entries()) {
+      const playerId = Number(key.slice(2));
+      if (!key.startsWith('t_') || !Number.isSafeInteger(playerId) || typeof value !== 'string' || !(value in teams)) continue;
+      teams[value as Team].push(playerId);
+    }
+    must(
+      await db().rpc('save_roster', {
+        p_match: id(fd),
+        p_blue: teams.BLUE,
+        p_orange: teams.ORANGE,
+        p_subs: teams.SUBSTITUTE,
+        p_correction: str(fd, 'correction') === '1',
+      }),
+    );
+  });
+}
+
+export async function setResult(_: State, fd: FormData) {
+  return admin(async () => {
+    const result = str(fd, 'result');
+    if (!['BLUE', 'ORANGE', 'DRAW'].includes(result)) throw new UserError('Geçersiz sonuç.');
+    must(await db().rpc('set_result', { p_match: id(fd), p_result: result }));
+  });
+}
+
+export async function togglePlayer(_: State, fd: FormData) {
+  return admin(async () => must(await db().from('players').update({ is_active: str(fd, 'active') === '1' }).eq('id', id(fd))));
+}
