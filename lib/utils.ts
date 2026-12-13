@@ -1,0 +1,71 @@
+export const TZ = 'Europe/Istanbul';
+export type Team = 'BLUE' | 'ORANGE' | 'SUBSTITUTE';
+export type Result = 'BLUE' | 'ORANGE' | 'DRAW';
+export type Status = 'SCHEDULED' | 'CANCELLED' | 'COMPLETED';
+
+/** 05XX..., 5XX..., +905XX..., 905XX... girişlerini 5XXXXXXXXX biçimine çevirir. */
+export function normalizePhone(input: string): string | null {
+  let d = input.replace(/[\s()\-.]/g, '');
+  if (d.startsWith('+90')) d = d.slice(3);
+  else if (d.startsWith('0090')) d = d.slice(4);
+  else if (d.startsWith('90') && d.length === 12) d = d.slice(2);
+  else if (d.startsWith('0')) d = d.slice(1);
+  return /^5\d{9}$/.test(d) ? d : null;
+}
+
+/** Fazla boşlukları siler, Türkçe kurallarıyla "Baş Harf Büyük" yapar. */
+export function normalizeName(input: string): string | null {
+  const s = input.trim().replace(/\s+/g, ' ');
+  if (!/^[\p{L}' .-]{1,50}$/u.test(s)) return null;
+  return s
+    .split(' ')
+    .map((w) => w.charAt(0).toLocaleUpperCase('tr') + w.slice(1).toLocaleLowerCase('tr'))
+    .join(' ');
+}
+
+export type StatRow = { id: number; first_name: string; last_name: string; played: number; wins: number; draws: number; losses: number };
+
+export function winRate(r: StatRow): number {
+  return r.played ? (r.wins / r.played) * 100 : 0;
+}
+
+/** Galibiyet > galibiyet yüzdesi > alfabetik. */
+export function rankPlayers(rows: StatRow[]): StatRow[] {
+  const name = (r: StatRow) => `${r.first_name} ${r.last_name}`;
+  return [...rows].sort((a, b) => b.wins - a.wins || winRate(b) - winRate(a) || name(a).localeCompare(name(b), 'tr'));
+}
+
+/** Date -> İstanbul saatine göre "YYYY-MM-DDTHH:mm" (datetime-local değeri). */
+export function toLocalInput(d: Date): string {
+  return d.toLocaleString('sv-SE', { timeZone: TZ }).slice(0, 16).replace(' ', 'T');
+}
+
+/** İstanbul saatine göre "YYYY-MM-DDTHH:mm" -> Date. */
+export function fromLocalInput(s: string): Date | null {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(s)) return null;
+  const asUtc = new Date(`${s}:00Z`);
+  if (isNaN(asUtc.getTime())) return null;
+  const offset = new Date(`${toLocalInput(asUtc)}:00Z`).getTime() - asUtc.getTime();
+  return new Date(asUtc.getTime() - offset);
+}
+
+/** Sıradaki çarşamba 22.00 (İstanbul), datetime-local biçiminde. */
+export function nextWednesday(now = new Date()): string {
+  const local = toLocalInput(now);
+  const [y, m, d] = local.slice(0, 10).split('-').map(Number);
+  const hour = Number(local.slice(11, 13));
+  let add = (3 - new Date(Date.UTC(y, m - 1, d)).getUTCDay() + 7) % 7;
+  if (add === 0 && hour >= 22) add = 7;
+  return `${new Date(Date.UTC(y, m - 1, d + add)).toISOString().slice(0, 10)}T22:00`;
+}
+
+export function formatDate(d: string | Date): string {
+  return new Date(d).toLocaleDateString('tr-TR', { timeZone: TZ, day: 'numeric', month: 'long', year: 'numeric', weekday: 'long' });
+}
+
+export function formatTime(d: string | Date): string {
+  return new Date(d).toLocaleTimeString('tr-TR', { timeZone: TZ, hour: '2-digit', minute: '2-digit' }).replace(':', '.');
+}
+
+export const STATUS_TEXT: Record<Status, string> = { SCHEDULED: 'Planlandı', CANCELLED: 'İptal edildi', COMPLETED: 'Tamamlandı' };
+export const RESULT_TEXT: Record<Result, string> = { BLUE: 'Mavi Takım Kazandı', ORANGE: 'Turuncu Takım Kazandı', DRAW: 'Beraberlik' };
