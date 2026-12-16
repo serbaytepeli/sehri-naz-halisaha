@@ -1,0 +1,90 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { hashPassword, SESSION_MAX_AGE, signToken, verifyPassword, verifyToken } from '../lib/crypto.ts';
+import { fromLocalInput, nextWednesday, normalizeName, normalizePhone, rankPlayers, splitMatches, type StatRow, type Status } from '../lib/utils.ts';
+
+test('farklı telefon formatları aynı numaraya normalize edilir', () => {
+  for (const input of ['05321234567', '5321234567', '+905321234567', '905321234567', '0532 123 45 67', '(0532) 123-45-67', '00905321234567']) {
+    assert.equal(normalizePhone(input), '5321234567', input);
+  }
+  for (const input of ['', '0212 123 45 67', '053212345', '05321234567890', 'abc']) {
+    assert.equal(normalizePhone(input), null, input);
+  }
+});
+
+test('ad ve soyad Türkçe kurallarıyla normalize edilir', () => {
+  assert.equal(normalizeName('  ismail   ÇAĞLAR '), 'İsmail Çağlar');
+  assert.equal(normalizeName('IŞIK'), 'Işık');
+  assert.equal(normalizeName('<script>'), null);
+  assert.equal(normalizeName('   '), null);
+});
+
+test('oyuncu oturumu admin yetkisine dönüşemez', () => {
+  const secret = 'x'.repeat(32);
+  const exp = Date.now() + 60_000;
+  const player = signToken({ r: 'player', id: 1, exp }, secret);
+  assert.equal(verifyToken(player, 'player', secret)?.id, 1);
+  assert.equal(verifyToken(player, 'admin', secret), null);
+
+  // Oyuncu belirtecinin içeriği admin olarak değiştirilirse imza geçersiz olur.
+  const forged = Buffer.from(JSON.stringify({ r: 'admin', exp })).toString('base64url') + '.' + player.split('.')[1];
+  assert.equal(verifyToken(forged, 'admin', secret), null);
+  assert.equal(verifyToken(signToken({ r: 'admin', exp }, 'y'.repeat(32)), 'admin', secret), null);
+  assert.equal(verifyToken(signToken({ r: 'admin', exp: Date.now() - 1 }, secret), 'admin', secret), null);
+  assert.ok(verifyToken(signToken({ r: 'admin', exp }, secret), 'admin', secret));
+});
+
+test('admin şifresi hash ile doğrulanır', () => {
+  const hash = hashPassword('çok-gizli-şifre');
+  assert.ok(!hash.includes('çok-gizli-şifre'));
+  assert.ok(verifyPassword('çok-gizli-şifre', hash));
+  assert.ok(!verifyPassword('yanlis', hash));
+  assert.ok(!verifyPassword('çok-gizli-şifre', 'bozuk'));
+});
+
+test('liderlik tablosu galibiyet, yüzde ve alfabeye göre sıralanır', () => {
+  const row = (first_name: string, wins: number, played: number): StatRow => ({ id: 0, first_name, last_name: 'X', played, wins, draws: 0, losses: played - wins });
+  const ranked = rankPlayers([row('Zeki', 3, 6), row('Ali', 3, 4), row('Çetin', 3, 4), row('Mehmet', 5, 10), row('Burak', 0, 0), row('Can', 0, 2)]);
+  assert.deepEqual(
+    ranked.map((r) => r.first_name),
+    ['Mehmet', 'Ali', 'Çetin', 'Zeki', 'Burak', 'Can'],
+  );
+});
+
+test('varsayılan maç tarihi sıradaki çarşamba 22.00 (İstanbul)', () => {
+  assert.equal(nextWednesday(new Date('2026-12-14T10:00:00+03:00')), '2026-12-16T22:00'); // Pazartesi
+  assert.equal(nextWednesday(new Date('2026-12-16T21:59:00+03:00')), '2026-12-16T22:00'); // Çarşamba, maçtan önce
+  assert.equal(nextWednesday(new Date('2026-12-16T22:30:00+03:00')), '2026-12-23T22:00'); // Çarşamba, maçtan sonra
+  assert.equal(nextWednesday(new Date('2026-12-31T23:00:00+03:00')), '2027-01-06T22:00'); // yıl geçişi
+  assert.equal(fromLocalInput('2026-12-16T22:00')?.toISOString(), '2026-12-16T19:00:00.000Z');
+  assert.equal(fromLocalInput('geçersiz'), null);
+});
+
+test('oturum süreleri sınırlıdır (oyuncu en fazla 30 gün, admin en fazla 12 saat)', () => {
+  assert.ok(SESSION_MAX_AGE.player <= 60 * 60 * 24 * 30);
+  assert.ok(SESSION_MAX_AGE.admin <= 60 * 60 * 12);
+});
+
+test('maç listesinde hiçbir maç kaybolmaz; en yakın gelecek maç önce gelir', () => {
+  const now = new Date('2026-12-14T12:00:00Z').getTime();
+  const m = (id: number, date: string, status: Status) => ({ id, match_date: date, status });
+  const all = [
+    m(1, '2026-12-02T19:00:00Z', 'COMPLETED'),
+    m(2, '2026-12-09T19:00:00Z', 'CANCELLED'),
+    m(3, '2026-12-30T19:00:00Z', 'SCHEDULED'),
+    m(4, '2026-12-16T19:00:00Z', 'CANCELLED'),
+    m(5, '2026-12-23T19:00:00Z', 'SCHEDULED'),
+    m(6, '2026-12-14T10:00:00Z', 'SCHEDULED'), // 2 saat önce başladı, sonuç girilmedi: hâlâ gelecek
+    m(7, '2026-12-13T19:00:00Z', 'SCHEDULED'), // sonuç girilmemiş eski maç: geçmişte
+  ];
+  const { next, later, past } = splitMatches(all, now);
+  assert.equal(next?.id, 6);
+  assert.deepEqual(later.map((x) => x.id), [4, 5, 3]);
+  assert.equal(later[0].status, 'CANCELLED');
+  assert.deepEqual(past.map((x) => x.id), [7, 2, 1]);
+  assert.equal(1 + later.length + past.length, all.length);
+
+  // En yakın gelecek maç iptal edildiyse durumu korunur.
+  assert.equal(splitMatches([m(1, '2026-12-16T19:00:00Z', 'CANCELLED'), m(2, '2026-12-23T19:00:00Z', 'SCHEDULED')], now).next?.status, 'CANCELLED');
+  assert.equal(splitMatches([], now).next, undefined);
+});

@@ -1,0 +1,151 @@
+# Şehri Naz Halısaha Grubu
+
+## 1. Projenin amacı
+
+Her çarşamba 22.00'de oynanan 7'ye 7 halısaha maçlarını yönetmek için basit bir web sitesi. WhatsApp grubunda paylaşılan bağlantıdan telefonla kullanılır.
+
+- **Oyuncular:** ad, soyad ve telefon numarasıyla kayıt olur veya giriş yapar. Gelecek maçı, takımları, geçmiş maçları ve liderlik tablosunu görür.
+- **Admin:** maç oluşturur, tarihini değiştirir, takımları ve yedekleri belirler, maçı iptal eder veya tekrar planlar, sonucu girer veya düzeltir, oyuncuları aktif ya da pasif yapar.
+
+İstatistikler ayrı sayaçlarda tutulmaz. Tamamlanan maçlardan her seferinde yeniden hesaplanır, bu yüzden sonuç düzeltildiğinde liderlik tablosu kendiliğinden doğru olur.
+
+## 2. Kullanılan teknolojiler
+
+- Next.js 16 (App Router, Server Actions), TypeScript, Tailwind CSS 4
+- Supabase PostgreSQL (yalnızca veritabanı olarak kullanılır, Supabase Auth yoktur)
+- Vercel Hobby (barındırma)
+- Testler: Node.js'in kendi test aracı (`node:test`) ve gömülü PostgreSQL (PGlite)
+
+Proje yapısı:
+
+```
+app/                 Sayfalar ve server action'lar (app/actions.ts)
+components/          Arayüz bileşenleri
+lib/                 Yardımcılar (oturum, veritabanı, tarih/telefon işlemleri)
+supabase/migrations/ SQL migration dosyası
+tests/               Otomatik testler
+scripts/             Admin şifre hash'i üretme aracı
+```
+
+## 3. Lokal ortamda çalıştırma
+
+Gerekenler: Node.js 22.18 veya üzeri ve bir Supabase projesi (adım 4–6).
+
+```bash
+npm install
+cp .env.example .env.local   # değerleri doldurun (adım 7–8)
+npm run dev                  # http://localhost:3000
+```
+
+Diğer komutlar:
+
+```bash
+npm test            # iş kuralı testleri (Supabase gerekmez)
+npm run lint
+npm run typecheck
+npm run build
+```
+
+## 4. Supabase hesabı oluşturma
+
+1. https://supabase.com adresine gidin ve **Start your project** düğmesine tıklayın.
+2. GitHub hesabınızla veya e-posta ile ücretsiz kayıt olun. Kredi kartı gerekmez.
+
+## 5. Supabase projesi oluşturma
+
+1. Dashboard'da **New project** düğmesine tıklayın.
+2. Bir proje adı girin (ör. `sehri-naz-halisaha`) ve güçlü bir veritabanı şifresi belirleyin. Bu şifreyi uygulama kullanmaz, ama bir yere not edin.
+3. Bölge olarak size yakın bir yer seçin (ör. **Central EU (Frankfurt)**). Plan **Free** olmalı.
+4. Proje hazır olunca iki değere ihtiyacınız var:
+   - **Project URL** (`https://xxxx.supabase.co`): Project Settings → Data API (veya üstteki **Connect** düğmesi).
+   - **Gizli anahtar:** Project Settings → API Keys. Buradaki **Secret key** (`sb_secret_...`) ya da eski tip **service_role** anahtarı. Bu anahtar tüm verilere erişir: yalnızca Vercel'deki sunucu ortam değişkenine yazılır, kimseyle paylaşılmaz.
+
+## 6. SQL migration dosyalarını çalıştırma
+
+1. Supabase Dashboard'da **SQL Editor** → **New query** açın.
+2. `supabase/migrations/0001_init.sql` dosyasının tüm içeriğini yapıştırın ve **Run** düğmesine basın.
+3. **Table Editor**'da `players`, `matches`, `match_players` ve `rate_limits` tablolarının oluştuğunu kontrol edin.
+
+Bu migration tüm tablolarda RLS'yi açar ve `anon` ile `authenticated` rollerinin tüm yetkilerini kaldırır. Tarayıcıdan veritabanına doğrudan erişilemez. Bütün işlemler Next.js sunucusundan, gizli anahtarla yapılır.
+
+> Migration'ı yalnızca bir kez çalıştırın. Tekrar çalıştırırsanız "already exists" hatası verir.
+
+## 7. Admin şifre hash'i oluşturma
+
+Şifre düz metin olarak saklanmaz, scrypt ile hash'lenir:
+
+```bash
+npm run hash-password
+```
+
+En az 12 karakterlik şifrenizi yazın. Çıktıdaki `ADMIN_PASSWORD_HASH=scrypt:...:...` değerini kopyalayın. Şifrenin kendisini hiçbir yere yazmayın.
+
+## 8. Environment variable'ları tanımlama
+
+| Değişken | Açıklama |
+| --- | --- |
+| `SUPABASE_URL` | Supabase Project URL |
+| `SUPABASE_SERVICE_ROLE_KEY` | Supabase Secret key veya service_role anahtarı. **Yalnızca sunucuda kullanılır, `NEXT_PUBLIC_` ile başlatmayın.** |
+| `ADMIN_USERNAME` | Admin kullanıcı adı |
+| `ADMIN_PASSWORD_HASH` | Adım 7'de üretilen hash |
+| `SESSION_SECRET` | Oturum çerezlerini imzalamak için en az 32 karakterlik rastgele değer. Üretmek için: `openssl rand -base64 48` |
+
+Lokal ortamda bu değerler `.env.local` dosyasına yazılır. `.env*` dosyaları `.gitignore` kapsamındadır ve asla commit edilmez. Yalnızca `.env.example` repoda bulunur.
+
+## 9. GitHub repository'sini Vercel'e bağlama
+
+1. https://vercel.com adresinde GitHub hesabınızla ücretsiz (Hobby) kayıt olun.
+2. **Add New… → Project** seçin ve `sehri-naz-halisaha` repository'sini **Import** edin. Gerekirse Vercel'in GitHub erişimine bu repoyu ekleyin.
+3. Framework olarak **Next.js** otomatik algılanır. Build ayarlarını değiştirmeyin.
+
+## 10. Vercel deployment işlemleri
+
+1. Import ekranında (veya sonradan Project → Settings → Environment Variables) adım 8'deki beş değişkeni **Production** ortamı için ekleyin.
+2. **Deploy** düğmesine basın.
+3. Size `https://<proje-adı>.vercel.app` adresi verilir. Özel domain gerekmez.
+4. Sonraki her `main` güncellemesi otomatik olarak yeniden yayınlanır. Ortam değişkenlerini değiştirirseniz **Deployments → Redeploy** yapın.
+
+## 11. İlk admin girişini yapma
+
+1. `https://<proje-adı>.vercel.app/admin` adresine gidin.
+2. `ADMIN_USERNAME` değerini ve adım 7'de belirlediğiniz şifreyi girin.
+3. Admin oturumu 12 saat geçerlidir. Aynı IP'den 15 dakikada 5'ten fazla deneme yapılırsa giriş geçici olarak engellenir.
+
+## 12. İlk maçı oluşturma
+
+1. Yönetim panelinde **Yeni Maç Oluştur** alanında sıradaki çarşamba 22.00 hazır gelir. **Maç Oluştur** düğmesine basın.
+2. **Maçlar** listesinden maçı seçin.
+3. **Takımlar ve Yedekler** bölümünde her oyuncu için Mavi, Turuncu veya Yedek seçin. Arama kutusunu kullanabilirsiniz. Sonra **Kadroyu Kaydet** düğmesine basın.
+4. Maçtan sonra **Mavi Kazandı**, **Beraberlik** veya **Turuncu Kazandı** düğmelerinden birine basın. Sonuç girilebilmesi için iki takımda da 7 oyuncu olmalıdır.
+5. Yanlış girilen bir sonuç aynı düğmelerle düzeltilir. Tamamlanmış bir maçın kadrosu **Kadroyu Düzelt** ile değiştirilir ve istatistikler yeniden hesaplanır.
+
+## 13. Canlı ortam doğrulama adımları
+
+1. Siteyi telefondan açın. Giriş ekranı gelmeli.
+2. Kendi bilgilerinizle kayıt olun. Ana sayfa açılmalı.
+3. Çıkış yapın ve aynı telefonla farklı bir adla girmeyi deneyin. Hata mesajı görmelisiniz.
+4. `/admin` adresinden admin girişi yapın. Alt menüde **Yönetim** bağlantısı görünmeli.
+5. Bir maç oluşturun ve ana sayfada göründüğünü kontrol edin. Maçı iptal edin: ana sayfada "Bu haftaki maç iptal edildi" yazmalı. Ardından **Maçı Tekrar Planla** ile geri alın.
+6. Tablolara doğrudan erişimin kapalı olduğunu kontrol edin. Aşağıdaki komutu Supabase'in **publishable/anon** (gizli olmayan) anahtarıyla çalıştırın. `permission denied` yanıtı almalısınız:
+
+   ```bash
+   curl "https://<proje>.supabase.co/rest/v1/players" -H "apikey: <publishable-anahtar>"
+   ```
+
+## 14. Ücretsiz planların bilinen sınırlamaları
+
+- **Supabase Free:** 500 MB veritabanı (bu proje için fazlasıyla yeterli). **7 gün boyunca hiç istek gelmezse proje duraklatılır.** Site her hafta kullanıldığı için bu genelde olmaz. Uzun bir aradan sonra Supabase Dashboard'dan **Restore project** ile tekrar başlatın. Free planda otomatik yedek indirme yoktur. İsterseniz ara sıra Table Editor'dan CSV dışa aktarın.
+- **Vercel Hobby:** yalnızca ticari olmayan kullanım içindir (bu proje uygun). Fonksiyon süresi ve aylık kullanım limitleri bu ölçek için yeterlidir.
+- Bu projede cron job, ücretli eklenti veya özel domain kullanılmaz. Aylık maliyet 0 TL'dir.
+
+## 15. Normal oyuncuların şifresiz girişindeki güvenlik sınırlaması
+
+Oyuncu girişi yalnızca **ad + soyad + telefon numarası** ile yapılır. SMS veya e-posta doğrulaması yoktur. Bu bilgileri bilen biri o oyuncu gibi giriş yapabilir. Küçük bir arkadaş grubunda bu bilinçli olarak kabul edilmiştir, çünkü oyuncular yalnızca **görüntüleme** yapabilir. Alınan önlemler:
+
+- Oyuncu oturumu 30 gün geçerlidir; süre dolunca aynı bilgilerle tekrar giriş yapılır.
+- Oyuncu oturumu hiçbir şekilde admin yetkisine dönüşmez. Admin çerezi ayrıdır, ayrı rol ile imzalanır ve her admin işleminde sunucuda kontrol edilir.
+- Kayıtlı bir telefonla farklı ad soyad girilirse mevcut kayıt değişmez, giriş reddedilir.
+- Telefon numaraları hiçbir sayfada gösterilmez, istemciye gönderilmez ve loglanmaz. Admin panelinde de görünmez.
+- Giriş denemeleri IP başına sınırlanır (oyuncu: 10 dakikada 20, admin: 15 dakikada 5 ve saatte toplam 50). Sayaç veritabanında tutulduğu için serverless ortamda da çalışır. IP adresleri saklanmaz, yalnızca hash'leri tutulur.
+- Çerezler `HttpOnly`, `SameSite=Lax`, canlı ortamda `Secure`, HMAC ile imzalı ve sürelidir. Yazma işlemleri yalnızca Next.js Server Actions ile yapılır. Bunlar yalnızca POST kabul eder ve `Origin` başlığını kontrol eder (CSRF koruması).
+- SQL sorguları parametreli çalışır (Supabase istemcisi ve PostgreSQL fonksiyonları). React çıktıyı otomatik olarak kaçışlar (XSS koruması).
