@@ -1,9 +1,8 @@
 import { cookies, headers } from 'next/headers';
 import { redirect } from 'next/navigation';
-import { hashKey, signToken, verifyToken, type Role } from '@/lib/crypto';
+import { hashKey, SESSION_MAX_AGE, signToken, verifyToken, type Role } from '@/lib/crypto';
 
 const COOKIE: Record<Role, string> = { player: 'oturum', admin: 'yonetici' };
-const MAX_AGE: Record<Role, number> = { player: 60 * 60 * 24 * 365, admin: 60 * 60 * 12 };
 
 function secret(): string {
   const s = process.env.SESSION_SECRET;
@@ -12,13 +11,13 @@ function secret(): string {
 }
 
 export async function setSession(role: Role, id?: number) {
-  const exp = Date.now() + MAX_AGE[role] * 1000;
+  const exp = Date.now() + SESSION_MAX_AGE[role] * 1000;
   (await cookies()).set(COOKIE[role], signToken({ r: role, id, exp }, secret()), {
     httpOnly: true,
     sameSite: 'lax',
     secure: process.env.NODE_ENV === 'production',
     path: '/',
-    maxAge: MAX_AGE[role],
+    maxAge: SESSION_MAX_AGE[role],
   });
 }
 

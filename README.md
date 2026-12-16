@@ -142,6 +142,7 @@ Lokal ortamda bu değerler `.env.local` dosyasına yazılır. `.env*` dosyaları
 
 Oyuncu girişi yalnızca **ad + soyad + telefon numarası** ile yapılır. SMS veya e-posta doğrulaması yoktur. Bu bilgileri bilen biri o oyuncu gibi giriş yapabilir. Küçük bir arkadaş grubunda bu bilinçli olarak kabul edilmiştir, çünkü oyuncular yalnızca **görüntüleme** yapabilir. Alınan önlemler:
 
+- Oyuncu oturumu 30 gün geçerlidir; süre dolunca aynı bilgilerle tekrar giriş yapılır.
 - Oyuncu oturumu hiçbir şekilde admin yetkisine dönüşmez. Admin çerezi ayrıdır, ayrı rol ile imzalanır ve her admin işleminde sunucuda kontrol edilir.
 - Kayıtlı bir telefonla farklı ad soyad girilirse mevcut kayıt değişmez, giriş reddedilir.
 - Telefon numaraları hiçbir sayfada gösterilmez, istemciye gönderilmez ve loglanmaz. Admin panelinde de görünmez.

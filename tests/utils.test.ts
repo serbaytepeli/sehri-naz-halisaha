@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { hashPassword, signToken, verifyPassword, verifyToken } from '../lib/crypto.ts';
-import { fromLocalInput, nextWednesday, normalizeName, normalizePhone, rankPlayers, type StatRow } from '../lib/utils.ts';
+import { hashPassword, SESSION_MAX_AGE, signToken, verifyPassword, verifyToken } from '../lib/crypto.ts';
+import { fromLocalInput, nextWednesday, normalizeName, normalizePhone, rankPlayers, splitMatches, type StatRow, type Status } from '../lib/utils.ts';
 
 test('farklı telefon formatları aynı numaraya normalize edilir', () => {
   for (const input of ['05321234567', '5321234567', '+905321234567', '905321234567', '0532 123 45 67', '(0532) 123-45-67', '00905321234567']) {
@@ -58,4 +58,33 @@ test('varsayılan maç tarihi sıradaki çarşamba 22.00 (İstanbul)', () => {
   assert.equal(nextWednesday(new Date('2026-12-31T23:00:00+03:00')), '2027-01-06T22:00'); // yıl geçişi
   assert.equal(fromLocalInput('2026-12-16T22:00')?.toISOString(), '2026-12-16T19:00:00.000Z');
   assert.equal(fromLocalInput('geçersiz'), null);
+});
+
+test('oturum süreleri sınırlıdır (oyuncu en fazla 30 gün, admin en fazla 12 saat)', () => {
+  assert.ok(SESSION_MAX_AGE.player <= 60 * 60 * 24 * 30);
+  assert.ok(SESSION_MAX_AGE.admin <= 60 * 60 * 12);
+});
+
+test('maç listesinde hiçbir maç kaybolmaz; en yakın gelecek maç önce gelir', () => {
+  const now = new Date('2026-12-14T12:00:00Z').getTime();
+  const m = (id: number, date: string, status: Status) => ({ id, match_date: date, status });
+  const all = [
+    m(1, '2026-12-02T19:00:00Z', 'COMPLETED'),
+    m(2, '2026-12-09T19:00:00Z', 'CANCELLED'),
+    m(3, '2026-12-30T19:00:00Z', 'SCHEDULED'),
+    m(4, '2026-12-16T19:00:00Z', 'CANCELLED'),
+    m(5, '2026-12-23T19:00:00Z', 'SCHEDULED'),
+    m(6, '2026-12-14T10:00:00Z', 'SCHEDULED'), // 2 saat önce başladı, sonuç girilmedi: hâlâ gelecek
+    m(7, '2026-12-13T19:00:00Z', 'SCHEDULED'), // sonuç girilmemiş eski maç: geçmişte
+  ];
+  const { next, later, past } = splitMatches(all, now);
+  assert.equal(next?.id, 6);
+  assert.deepEqual(later.map((x) => x.id), [4, 5, 3]);
+  assert.equal(later[0].status, 'CANCELLED');
+  assert.deepEqual(past.map((x) => x.id), [7, 2, 1]);
+  assert.equal(1 + later.length + past.length, all.length);
+
+  // En yakın gelecek maç iptal edildiyse durumu korunur.
+  assert.equal(splitMatches([m(1, '2026-12-16T19:00:00Z', 'CANCELLED'), m(2, '2026-12-23T19:00:00Z', 'SCHEDULED')], now).next?.status, 'CANCELLED');
+  assert.equal(splitMatches([], now).next, undefined);
 });

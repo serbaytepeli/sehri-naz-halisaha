@@ -3,6 +3,9 @@ import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from
 export type Role = 'player' | 'admin';
 export type TokenPayload = { r: Role; id?: number; exp: number };
 
+/** Oturum süreleri (saniye). Oyuncu girişi doğrulamasız olduğu için kısa tutulur: haftalık maç için 30 gün yeterli. */
+export const SESSION_MAX_AGE: Record<Role, number> = { player: 60 * 60 * 24 * 30, admin: 60 * 60 * 12 };
+
 function hmac(data: string, secret: string): string {
   return createHmac('sha256', secret).update(data).digest('base64url');
 }

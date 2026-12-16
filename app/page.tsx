@@ -1,12 +1,12 @@
 import Link from 'next/link';
-import { ResultText, StatusBadge } from '@/components/ui';
+import { MatchCard, StatusBadge } from '@/components/ui';
 import { listMatches, teamCount } from '@/lib/queries';
 import { requireViewer } from '@/lib/session';
 import { formatDate, formatTime } from '@/lib/utils';
 
 export default async function HomePage() {
   await requireViewer();
-  const { upcoming, past } = await listMatches();
+  const { next: upcoming, later, past } = await listMatches();
 
   return (
     <>
@@ -17,9 +17,15 @@ export default async function HomePage() {
         ) : upcoming.status === 'CANCELLED' ? (
           <>
             <p className="rounded-lg bg-red-600 p-4 text-center text-lg font-bold text-white">Bu haftaki maç iptal edildi</p>
-            <p className="text-center text-gray-600">
-              {formatDate(upcoming.match_date)} · {formatTime(upcoming.match_date)}
-            </p>
+            <div className="flex items-center justify-between gap-2 text-gray-600">
+              <span>
+                {formatDate(upcoming.match_date)} · {formatTime(upcoming.match_date)}
+              </span>
+              <StatusBadge status={upcoming.status} />
+            </div>
+            <Link href={`/mac/${upcoming.id}`} className="btn-light block">
+              Maç Detayı
+            </Link>
           </>
         ) : (
           <>
@@ -49,19 +55,20 @@ export default async function HomePage() {
         )}
       </section>
 
+      {later.length > 0 && (
+        <section className="space-y-2">
+          <h2 className="px-1 text-lg font-bold">Sonraki Maçlar</h2>
+          {later.map((m) => (
+            <MatchCard key={m.id} match={m} />
+          ))}
+        </section>
+      )}
+
       <section className="space-y-2">
         <h2 className="px-1 text-lg font-bold">Geçmiş Maçlar</h2>
         {past.length === 0 && <p className="card text-gray-500">Henüz geçmiş maç yok.</p>}
         {past.map((m) => (
-          <Link key={m.id} href={`/mac/${m.id}`} className="card flex items-center justify-between gap-2">
-            <div>
-              <p className="font-medium">{formatDate(m.match_date)}</p>
-              <p className="text-sm">
-                {m.result ? <ResultText result={m.result} /> : m.status === 'CANCELLED' ? <span className="font-semibold text-red-600">İptal edildi</span> : <span className="text-gray-500">Sonuç bekleniyor</span>}
-              </p>
-            </div>
-            <span className="text-sm text-green-800">Detay ›</span>
-          </Link>
+          <MatchCard key={m.id} match={m} past />
         ))}
       </section>
     </>

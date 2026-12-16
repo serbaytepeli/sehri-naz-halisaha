@@ -103,6 +103,14 @@ begin
   if cardinality(v_all) <> (select count(distinct x) from unnest(v_all) x) then
     raise exception 'Bir oyuncu aynı maçta yalnızca bir listede bulunabilir.';
   end if;
+  -- Kadroya yeni eklenen oyuncu aktif olmalı; zaten kadroda olan pasif oyuncular (geçmiş kayıtlar) korunur.
+  if exists (
+    select 1 from players p
+    where p.id = any (v_all) and not p.is_active
+      and not exists (select 1 from match_players mp where mp.match_id = p_match and mp.player_id = p.id)
+  ) then
+    raise exception 'Pasif oyuncu kadroya eklenemez.';
+  end if;
   if cardinality(coalesce(p_blue, '{}')) > 7 or cardinality(coalesce(p_orange, '{}')) > 7 then
     raise exception 'Bir takımda en fazla 7 oyuncu olabilir.';
   end if;
@@ -153,19 +161,24 @@ begin
   return v_hits <= p_max;
 end $$;
 
--- Liderlik tablosu: istatistikler yalnızca tamamlanmış maçlardaki asıl kadrolardan hesaplanır.
+-- Liderlik tablosu: yalnızca COMPLETED maçlardaki asıl kadrolar (BLUE/ORANGE) sayılır.
+-- Planlanmış/iptal edilmiş maçlar ve yedekler alt sorguya hiç girmez.
 create view player_stats with (security_invoker = true) as
 select
   p.id,
   p.first_name,
   p.last_name,
-  count(m.id)::int as played,
-  (count(*) filter (where m.result = mp.team))::int as wins,
-  (count(*) filter (where m.result = 'DRAW'))::int as draws,
-  (count(*) filter (where m.result <> 'DRAW' and m.result <> mp.team))::int as losses
+  count(g.match_id)::int as played,
+  (count(*) filter (where g.result = g.team))::int as wins,
+  (count(*) filter (where g.result = 'DRAW'))::int as draws,
+  (count(*) filter (where g.result <> 'DRAW' and g.result <> g.team))::int as losses
 from players p
-left join match_players mp on mp.player_id = p.id and mp.team in ('BLUE', 'ORANGE')
-left join matches m on m.id = mp.match_id and m.status = 'COMPLETED'
+left join (
+  select mp.player_id, mp.match_id, mp.team, m.result
+  from match_players mp
+  join matches m on m.id = mp.match_id
+  where m.status = 'COMPLETED' and mp.team in ('BLUE', 'ORANGE')
+) g on g.player_id = p.id
 group by p.id;
 
 -- Yetkiler: yalnızca service_role (sunucu) erişebilir.

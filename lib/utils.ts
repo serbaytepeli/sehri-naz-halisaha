@@ -59,6 +59,19 @@ export function nextWednesday(now = new Date()): string {
   return `${new Date(Date.UTC(y, m - 1, d + add)).toISOString().slice(0, 10)}T22:00`;
 }
 
+/**
+ * Maçları gruplar; her maç tam olarak bir grupta yer alır.
+ * Gelecek: tamamlanmamış ve başlama saatinin üzerinden 3 saatten fazla geçmemiş maçlar (en yakını önce).
+ * Geçmiş: diğer tüm maçlar (yeniden eskiye).
+ */
+export function splitMatches<T extends { match_date: string; status: Status }>(all: T[], now = Date.now()) {
+  const time = (m: T) => new Date(m.match_date).getTime();
+  const isUpcoming = (m: T) => m.status !== 'COMPLETED' && time(m) >= now - 3 * 60 * 60 * 1000;
+  const upcoming = all.filter(isUpcoming).sort((a, b) => time(a) - time(b));
+  const past = all.filter((m) => !isUpcoming(m)).sort((a, b) => time(b) - time(a));
+  return { next: upcoming[0], later: upcoming.slice(1), past };
+}
+
 export function formatDate(d: string | Date): string {
   return new Date(d).toLocaleDateString('tr-TR', { timeZone: TZ, day: 'numeric', month: 'long', year: 'numeric', weekday: 'long' });
 }

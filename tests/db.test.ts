@@ -161,3 +161,48 @@ test('aynı tarih ve saatte mükerrer maç oluşturulamaz', async () => {
   await db.pg.query("insert into matches (match_date) values ('2026-01-07T22:00:00+03')");
   await assert.rejects(db.pg.query("insert into matches (match_date) values ('2026-01-07T19:00:00Z')"), /duplicate key/);
 });
+
+test('tamamlanmış ve tamamlanmamış maçları olan oyuncuda yalnızca tamamlananlar sayılır', async () => {
+  const db = await setup();
+  const ids = await db.players(14);
+  const [blue, orange] = [ids.slice(0, 7), ids.slice(7)];
+  const done = await db.match();
+  await db.roster(done, blue, orange);
+  await db.result(done, 'BLUE');
+  const scheduled = await db.match();
+  await db.roster(scheduled, orange, blue); // takımlar ters: tamamlanmamış maç sayılsaydı sonuç değişirdi
+  const cancelled = await db.match();
+  await db.roster(cancelled, orange, blue);
+  await db.pg.query("update matches set status = 'CANCELLED' where id = $1", [cancelled]);
+  const draw = await db.match();
+  await db.roster(draw, blue, orange);
+  await db.result(draw, 'DRAW');
+
+  assert.deepEqual(await db.stats(ids[0]), record(2, 1, 1, 0));
+  assert.deepEqual(await db.stats(ids[7]), record(2, 0, 1, 1));
+  assert.equal((await db.one('select sum(losses)::int as l from player_stats')).l, 7);
+});
+
+test('pasif oyuncu yeni kadroya eklenemez', async () => {
+  const db = await setup();
+  const [a, passive] = await db.players(2);
+  await db.pg.query('update players set is_active = false where id = $1', [passive]);
+  const m = await db.match();
+  await assert.rejects(db.roster(m, [a], [passive]), /Pasif oyuncu/);
+  await assert.rejects(db.roster(m, [a], [], [passive]), /Pasif oyuncu/);
+  assert.equal(await db.team(m, passive), undefined);
+});
+
+test('pasife alınan oyuncunun geçmiş maç kaydı ve istatistiği korunur', async () => {
+  const db = await setup();
+  const { m, ids, blue } = await db.fullMatch();
+  await db.result(m, 'BLUE');
+  await db.pg.query('update players set is_active = false where id = $1', [blue]);
+  assert.deepEqual(await db.stats(blue), record(1, 1, 0, 0));
+  // Zaten kadroda olan pasif oyuncu, düzeltmede kadroda kalabilir.
+  await db.roster(m, ids.slice(0, 7), ids.slice(7, 14), [], true);
+  assert.equal(await db.team(m, blue), 'BLUE');
+  // Ama pasif oyuncu başka bir maça eklenemez.
+  const next = await db.match();
+  await assert.rejects(db.roster(next, [blue], []), /Pasif oyuncu/);
+});
