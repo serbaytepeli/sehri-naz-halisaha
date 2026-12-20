@@ -1,7 +1,9 @@
 import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 
 export type Role = 'player' | 'admin';
-export type TokenPayload = { r: Role; id?: number; exp: number };
+/** f: admin oturumunda şifre hash'inin parmak izi (şifre değişince oturum geçersiz olur). */
+export type TokenPayload = { r: Role; id?: number; f?: string; exp: number };
+export type AdminRow = { id: number; password_hash: string; is_active: boolean };
 
 /** Oturum süreleri (saniye). Oyuncu girişi doğrulamasız olduğu için kısa tutulur: haftalık maç için 30 gün yeterli. */
 export const SESSION_MAX_AGE: Record<Role, number> = { player: 60 * 60 * 24 * 30, admin: 60 * 60 * 12 };
@@ -51,4 +53,30 @@ export function verifyPassword(password: string, stored: string): boolean {
 /** IP adresini saklamamak için kısa hash. */
 export function hashKey(value: string, secret: string): string {
   return hmac(value, secret).slice(0, 22);
+}
+
+/** Şifre hash'ine bağlı kısa parmak izi; hash'in kendisi çereze yazılmaz. */
+export function adminFingerprint(passwordHash: string, secret: string): string {
+  return hmac(`admin:${passwordHash}`, secret).slice(0, 22);
+}
+
+// Kullanıcı bulunamazsa da scrypt çalışsın diye rastgele bir şifrenin hash'i (zamanlama farkı oluşmasın).
+const DUMMY_HASH = 'scrypt:UdGWImoRokxMFUAflV_UKQ:RFGMqd-j6tJa6jMCl7fFmXa-IYnz3nXljQy4IzPR44U';
+
+/** Giriş: kayıt var, aktif ve şifre doğru olmalı. */
+export function checkAdminLogin(row: AdminRow | null, password: string): row is AdminRow {
+  const passwordOk = verifyPassword(password, row?.password_hash ?? DUMMY_HASH);
+  return row !== null && row.is_active && passwordOk;
+}
+
+/** Her admin isteğinde: oturumdaki admin hâlâ aktif ve şifresi değişmemiş olmalı. */
+export function adminSessionValid(p: TokenPayload | null, row: AdminRow | null, secret: string): boolean {
+  return (
+    p !== null &&
+    row !== null &&
+    row.is_active === true &&
+    p.id === row.id &&
+    typeof p.f === 'string' &&
+    safeEqual(p.f, adminFingerprint(row.password_hash, secret))
+  );
 }
