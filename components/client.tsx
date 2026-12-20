@@ -4,11 +4,12 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { startTransition, useActionState, useState, type ReactNode } from 'react';
 import type { State } from '@/app/actions';
-import type { Team } from '@/lib/utils';
+import { BallIcon, ResultText, SettingsIcon, TrophyIcon, UserIcon } from '@/components/ui';
+import { resultBlockReason, rosterChanged, type Result, type Roster, type Team } from '@/lib/utils';
 
 type Action = (state: State, fd: FormData) => Promise<State>;
 
-/** Server action formu: bekleme durumu, hata/başarı mesajı ve isteğe bağlı onay. */
+/** Server action formu: bekleme durumunda tekrar gönderimi engeller, hata/başarı mesajı ve isteğe bağlı onay gösterir. */
 export function Form({ action, children, confirm, className }: { action: Action; children: ReactNode; confirm?: string; className?: string }) {
   const [state, formAction, pending] = useActionState(action, null);
   return (
@@ -17,7 +18,7 @@ export function Form({ action, children, confirm, className }: { action: Action;
       onSubmit={(e) => {
         // Formu React'in otomatik sıfırlamasından korumak için elle gönderilir (hata sonrası girilen bilgiler kaybolmaz).
         e.preventDefault();
-        if (confirm && !window.confirm(confirm)) return;
+        if (pending || (confirm && !window.confirm(confirm))) return;
         const fd = new FormData(e.currentTarget, (e.nativeEvent as SubmitEvent).submitter);
         startTransition(() => formAction(fd));
       }}
@@ -25,101 +26,196 @@ export function Form({ action, children, confirm, className }: { action: Action;
       <fieldset disabled={pending} className="contents">
         {children}
       </fieldset>
-      {pending && <p className="w-full text-sm text-gray-500">İşleniyor…</p>}
-      {!pending && state?.error && <p className="w-full text-sm font-medium text-red-600">{state.error}</p>}
-      {!pending && state?.ok && <p className="w-full text-sm text-green-700">{state.ok}</p>}
+      <p role="status" aria-live="polite" className="w-full text-sm empty:hidden">
+        {pending ? (
+          <span className="text-gray-500">İşleniyor…</span>
+        ) : state?.error ? (
+          <span className="font-medium text-red-600">{state.error}</span>
+        ) : state?.ok ? (
+          <span className="font-medium text-green-700">✓ {state.ok}</span>
+        ) : null}
+      </p>
     </form>
   );
 }
 
-export function Nav({ admin }: { admin: boolean }) {
+const NAV = [
+  { href: '/', label: 'Maçlar', Icon: BallIcon },
+  { href: '/liderlik', label: 'Liderlik', Icon: TrophyIcon },
+  { href: '/hesap', label: 'Hesabım', Icon: UserIcon },
+  { href: '/admin', label: 'Yönetim', Icon: SettingsIcon },
+];
+
+/** Üst yatay menü: dört öğe her ekran genişliğinde görünür. */
+export function Nav() {
   const path = usePathname();
-  const items = [
-    ['/', 'Maçlar', '⚽'],
-    ['/liderlik', 'Liderlik', '🏆'],
-    ['/hesap', 'Hesabım', '👤'],
-    ...(admin ? [['/admin', 'Yönetim', '⚙️']] : []),
-  ];
   return (
-    <nav className="fixed inset-x-0 bottom-0 z-10 border-t border-gray-200 bg-white pb-[env(safe-area-inset-bottom)]">
-      <div className="mx-auto flex max-w-xl">
-        {items.map(([href, label, icon]) => {
-          const active = href === '/' ? path === '/' || path.startsWith('/mac') : path.startsWith(href);
-          return (
-            <Link key={href} href={href} className={`flex flex-1 flex-col items-center py-2 text-xs ${active ? 'font-bold text-green-800' : 'text-gray-500'}`}>
-              <span className="text-xl">{icon}</span>
-              {label}
-            </Link>
-          );
-        })}
-      </div>
+    <nav aria-label="Ana menü" className="grid grid-cols-4 gap-1 pb-2">
+      {NAV.map(({ href, label, Icon }) => {
+        const active = href === '/' ? path === '/' || path.startsWith('/mac') : path.startsWith(href);
+        return (
+          <Link
+            key={href}
+            href={href}
+            aria-current={active ? 'page' : undefined}
+            className={`flex min-h-11 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1.5 text-xs font-medium sm:flex-row sm:gap-2 sm:text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white ${
+              active ? 'bg-white text-green-900' : 'text-white/80 hover:bg-white/10 hover:text-white'
+            }`}
+          >
+            <Icon className="size-5 shrink-0" />
+            {label}
+          </Link>
+        );
+      })}
     </nav>
   );
 }
 
+/* ---------- Admin: kadro ve sonuç ---------- */
+
 const OPTIONS: [Team | '', string, string][] = [
-  ['', '—', 'bg-gray-600'],
+  ['', '—', 'bg-gray-700'],
   ['BLUE', 'Mavi', 'bg-blue-600'],
-  ['ORANGE', 'Turuncu', 'bg-orange-500'],
-  ['SUBSTITUTE', 'Yedek', 'bg-gray-600'],
+  ['ORANGE', 'Turuncu', 'bg-orange-600'],
+  ['SUBSTITUTE', 'Yedek', 'bg-gray-700'],
 ];
 
-type RosterProps = {
+const GROUPS: [Team | '', string, string][] = [
+  ['BLUE', 'Mavi Takım', 'border-blue-600 bg-blue-50 text-blue-800'],
+  ['ORANGE', 'Turuncu Takım', 'border-orange-600 bg-orange-50 text-orange-800'],
+  ['SUBSTITUTE', 'Yedekler', 'border-gray-400 bg-gray-50 text-gray-800'],
+  ['', 'Kadroda olmayan aktif oyuncular', 'border-gray-200 bg-white text-gray-600'],
+];
+
+type MatchToolsProps = {
   matchId: number;
   completed: boolean;
+  cancelled: boolean;
+  started: boolean;
+  result: Result | null;
   players: { id: number; name: string }[];
   initial: Record<number, Team>;
-  action: Action;
+  saveRoster: Action;
+  setResult: Action;
 };
 
-export function RosterEditor({ matchId, completed, players, initial, action }: RosterProps) {
-  const [teams, setTeams] = useState<Record<number, Team | ''>>(initial);
+/** Sonuç ve kadro yönetimi. Sonuç butonları kayıtlı kadroya ve maç saatine göre açılır; asıl kontrol veritabanındadır. */
+export function MatchTools({ matchId, completed, cancelled, started, result, players, initial, saveRoster, setResult }: MatchToolsProps) {
+  const [teams, setTeams] = useState<Roster>(initial);
+  // Sunucudaki kayıtlı kadro değiştiğinde (kayıt sonrası revalidation, başka sekme/admin) ekrandaki kadro ona eşitlenir.
+  // Effect veya yeniden mount yok: React'in "render sırasında state ayarlama" kalıbı; başarı mesajı korunur.
+  const [saved, setSaved] = useState<Roster>(initial);
+  if (rosterChanged(saved, initial)) {
+    setSaved(initial);
+    setTeams(initial);
+  }
   const [query, setQuery] = useState('');
   const count = (t: Team) => Object.values(teams).filter((v) => v === t).length;
-  const q = query.toLocaleLowerCase('tr');
+  const dirty = rosterChanged(saved, teams);
+  const blocked = resultBlockReason({ cancelled, started }, saved, teams);
+  const q = query.trim().toLocaleLowerCase('tr');
 
   return (
-    <Form
-      action={action}
-      className="space-y-3"
-      confirm={completed ? 'Tamamlanmış maçın kadrosu düzeltilecek ve istatistikler yeniden hesaplanacak. Emin misiniz?' : undefined}
-    >
-      <input type="hidden" name="id" value={matchId} />
-      {completed && <input type="hidden" name="correction" value="1" />}
-      <div className="grid grid-cols-3 gap-2 text-center text-sm font-semibold">
-        <span className="rounded bg-blue-100 py-1 text-blue-800">Mavi {count('BLUE')}/7</span>
-        <span className="rounded bg-orange-100 py-1 text-orange-800">Turuncu {count('ORANGE')}/7</span>
-        <span className="rounded bg-gray-100 py-1 text-gray-700">Yedek {count('SUBSTITUTE')}</span>
+    <>
+      {!cancelled && (
+        <div className="space-y-2">
+          <h3 className="font-semibold">{completed ? 'Sonucu Düzelt' : 'Maç Sonucu'}</h3>
+          {result && (
+            <p className="text-sm">
+              Kayıtlı sonuç: <ResultText result={result} />
+            </p>
+          )}
+          <Form action={setResult} confirm={completed ? 'Maç sonucu değiştirilecek. Emin misiniz?' : 'Sonuç kaydedilecek. Emin misiniz?'} className="grid grid-cols-3 gap-2">
+            <input type="hidden" name="id" value={matchId} />
+            {(
+              [
+                ['BLUE', 'Mavi Kazandı', 'bg-blue-600'],
+                ['DRAW', 'Beraberlik', 'bg-gray-700'],
+                ['ORANGE', 'Turuncu Kazandı', 'bg-orange-600'],
+              ] as const
+            ).map(([value, label, color]) => (
+              <button
+                key={value}
+                name="result"
+                value={value}
+                disabled={!!blocked}
+                className={`min-h-11 rounded-xl px-1 py-2 text-sm font-semibold text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gray-900 disabled:cursor-not-allowed disabled:opacity-40 ${color}`}
+              >
+                {label}
+              </button>
+            ))}
+            {blocked && <p className="col-span-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">{blocked}</p>}
+          </Form>
+        </div>
+      )}
+
+      <div className="space-y-3">
+        <h3 className="font-semibold">{completed ? 'Kadro Düzeltme' : 'Takımlar ve Yedekler'}</h3>
+        {completed && <p className="text-sm text-gray-600">Bu maç tamamlandı. Kadro değişikliği istatistikleri yeniden hesaplar; her iki takımda 7 oyuncu kalmalıdır.</p>}
+        <Form
+          action={saveRoster}
+          className="space-y-3"
+          confirm={completed ? 'Tamamlanmış maçın kadrosu düzeltilecek ve istatistikler yeniden hesaplanacak. Emin misiniz?' : undefined}
+        >
+          <input type="hidden" name="id" value={matchId} />
+          {completed && <input type="hidden" name="correction" value="1" />}
+          <div className="grid grid-cols-3 gap-2 text-center text-sm font-semibold">
+            <span className="rounded-xl bg-blue-600 py-2 text-white tabular-nums">Mavi {count('BLUE')}/7</span>
+            <span className="rounded-xl bg-orange-600 py-2 text-white tabular-nums">Turuncu {count('ORANGE')}/7</span>
+            <span className="rounded-xl bg-gray-700 py-2 text-white tabular-nums">Yedek {count('SUBSTITUTE')}</span>
+          </div>
+          <input type="search" aria-label="Oyuncu ara" placeholder="Oyuncu ara…" value={query} onChange={(e) => setQuery(e.target.value)} className="input" />
+          {GROUPS.map(([group, title, style]) => {
+            const members = players.filter((p) => (teams[p.id] ?? '') === group);
+            return (
+              <fieldset key={group} className={`rounded-xl border-l-4 px-3 py-2 ${style}`}>
+                <legend className="sr-only">{title}</legend>
+                <p className="flex justify-between text-sm font-bold" aria-hidden="true">
+                  <span>{title}</span>
+                  <span className="tabular-nums">{group === 'BLUE' || group === 'ORANGE' ? `${members.length}/7` : members.length}</span>
+                </p>
+                {members.length === 0 && <p className="py-1 text-xs text-gray-500">Oyuncu yok.</p>}
+                <ul className="divide-y divide-black/5">
+                  {members.map((p) => (
+                    <li key={p.id} className={`py-2 ${p.name.toLocaleLowerCase('tr').includes(q) ? '' : 'hidden'}`}>
+                      <div className="mb-1 break-words text-sm font-medium text-gray-900">{p.name}</div>
+                      <div className="grid grid-cols-4 gap-1" role="radiogroup" aria-label={`${p.name} için liste`}>
+                        {OPTIONS.map(([value, label, color]) => {
+                          const checked = (teams[p.id] ?? '') === value;
+                          const full = (value === 'BLUE' || value === 'ORANGE') && !checked && count(value) >= 7;
+                          return (
+                            <label
+                              key={value}
+                              className={`flex min-h-10 cursor-pointer items-center justify-center rounded-lg text-xs font-medium has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-1 has-[:focus-visible]:outline-gray-900 ${
+                                checked ? `${color} text-white` : 'bg-white text-gray-700 ring-1 ring-gray-200'
+                              } ${full ? 'cursor-not-allowed opacity-40' : ''}`}
+                            >
+                              <input
+                                type="radio"
+                                className="sr-only"
+                                name={`t_${p.id}`}
+                                value={value}
+                                checked={checked}
+                                disabled={full}
+                                onChange={() => setTeams({ ...teams, [p.id]: value })}
+                              />
+                              {value ? label : <span aria-label="Kadroda değil">—</span>}
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </fieldset>
+            );
+          })}
+          {dirty && <p className="text-sm font-medium text-amber-700">Kaydedilmemiş değişiklikler var.</p>}
+          <button className="btn w-full" disabled={!dirty}>
+            {completed ? 'Kadroyu Düzelt' : 'Kadroyu Kaydet'}
+          </button>
+        </Form>
       </div>
-      <input type="search" placeholder="Oyuncu ara…" value={query} onChange={(e) => setQuery(e.target.value)} className="input" />
-      <ul className="divide-y divide-gray-100">
-        {players.map((p) => (
-          <li key={p.id} className={`py-2 ${p.name.toLocaleLowerCase('tr').includes(q) ? '' : 'hidden'}`}>
-            <div className="mb-1 text-sm font-medium">{p.name}</div>
-            <div className="grid grid-cols-4 gap-1">
-              {OPTIONS.map(([value, label, color]) => {
-                const checked = (teams[p.id] ?? '') === value;
-                const full = (value === 'BLUE' || value === 'ORANGE') && !checked && count(value) >= 7;
-                return (
-                  <label key={value} className={`rounded py-2 text-center text-xs ${checked ? `${color} text-white` : 'bg-gray-100'} ${full ? 'opacity-40' : ''}`}>
-                    <input
-                      type="radio"
-                      className="sr-only"
-                      name={`t_${p.id}`}
-                      value={value}
-                      checked={checked}
-                      disabled={full}
-                      onChange={() => setTeams({ ...teams, [p.id]: value })}
-                    />
-                    {label}
-                  </label>
-                );
-              })}
-            </div>
-          </li>
-        ))}
-      </ul>
-      <button className="btn w-full">{completed ? 'Kadroyu Düzelt' : 'Kadroyu Kaydet'}</button>
-    </Form>
+    </>
   );
 }

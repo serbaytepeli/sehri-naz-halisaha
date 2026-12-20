@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from 'next';
 import { Nav } from '@/components/client';
+import { BallIcon } from '@/components/ui';
 import { getViewer } from '@/lib/session';
 import './globals.css';
 
@@ -8,17 +9,25 @@ export const metadata: Metadata = {
   description: 'Her çarşamba 22.00 halısaha maçları, takımlar ve liderlik tablosu.',
 };
 
-export const viewport: Viewport = { themeColor: '#166534' };
+// viewport-fit=cover: içerik çentik / Dynamic Island alanına uzanır; güvenli boşluklar CSS'te env() ile verilir.
+export const viewport: Viewport = { width: 'device-width', initialScale: 1, viewportFit: 'cover', themeColor: '#123b2b' };
 
 export default async function RootLayout({ children }: LayoutProps<'/'>) {
   const viewer = await getViewer();
   const loggedIn = Boolean(viewer.playerId || viewer.admin);
   return (
     <html lang="tr">
-      <body className="min-h-screen bg-gray-100 text-gray-900">
-        <header className="bg-green-800 px-4 py-3 text-center text-lg font-bold text-white">Şehri Naz Halısaha Grubu</header>
-        <main className="mx-auto max-w-xl space-y-4 p-4 pb-24">{children}</main>
-        {loggedIn && <Nav admin={viewer.admin} />}
+      <body className="min-h-dvh bg-surface text-gray-900">
+        <header className="safe-x sticky top-0 z-20 bg-header pt-[env(safe-area-inset-top)] text-white shadow-md">
+          <div className="mx-auto max-w-3xl">
+            <p className="flex items-center justify-center gap-2 py-2.5 text-lg font-bold">
+              <BallIcon className="size-6 shrink-0" />
+              Şehri Naz Halısaha Grubu
+            </p>
+            {loggedIn && <Nav />}
+          </div>
+        </header>
+        <main className="safe-x mx-auto max-w-3xl space-y-4 pt-4 pb-[max(1.5rem,env(safe-area-inset-bottom))]">{children}</main>
       </body>
     </html>
   );

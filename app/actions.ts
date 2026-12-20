@@ -59,15 +59,17 @@ export async function logout() {
 }
 
 /** Her admin işlemi sunucu tarafında admin oturumu ile doğrulanır. */
-async function admin(fn: () => Promise<unknown>): Promise<State> {
+async function admin(ok: string, fn: () => Promise<unknown>): Promise<State> {
   if (!(await getViewer()).admin) return { error: 'Bu işlem için admin girişi gerekir.' };
   try {
     await fn();
+    return { ok };
   } catch (e) {
     return { error: errorMessage(e) };
+  } finally {
+    // Başarısız işlemde de sayfa sunucudaki güncel veriyle yeniden çizilir (ör. başka sekmede değişen kadro).
+    revalidatePath('/', 'layout');
   }
-  revalidatePath('/', 'layout');
-  return { ok: 'Kaydedildi.' };
 }
 
 function matchDate(fd: FormData): string {
@@ -77,23 +79,24 @@ function matchDate(fd: FormData): string {
 }
 
 export async function createMatch(_: State, fd: FormData) {
-  return admin(async () => must(await db().from('matches').insert({ match_date: matchDate(fd) })));
+  return admin('Maç oluşturuldu.', async () => must(await db().from('matches').insert({ match_date: matchDate(fd) })));
 }
 
 export async function updateMatchDate(_: State, fd: FormData) {
-  return admin(async () => must(await db().from('matches').update({ match_date: matchDate(fd) }).eq('id', id(fd))));
+  return admin('Maç tarihi güncellendi.', async () => must(await db().from('matches').update({ match_date: matchDate(fd) }).eq('id', id(fd))));
 }
 
 export async function setMatchStatus(_: State, fd: FormData) {
-  return admin(async () => {
-    const [from, to] = str(fd, 'status') === 'CANCELLED' ? ['SCHEDULED', 'CANCELLED'] : ['CANCELLED', 'SCHEDULED'];
+  const cancel = str(fd, 'status') === 'CANCELLED';
+  return admin(cancel ? 'Maç iptal edildi.' : 'Maç tekrar planlandı.', async () => {
+    const [from, to] = cancel ? ['SCHEDULED', 'CANCELLED'] : ['CANCELLED', 'SCHEDULED'];
     const rows = must(await db().from('matches').update({ status: to }).eq('id', id(fd)).eq('status', from).select('id'));
-    if (!rows.length) throw new UserError('Maç durumu değiştirilemedi.');
+    if (!rows.length) throw new UserError('Maç durumu değiştirilemedi. Sayfayı yenileyip tekrar deneyin.');
   });
 }
 
 export async function saveRoster(_: State, fd: FormData) {
-  return admin(async () => {
+  return admin('Kadro kaydedildi.', async () => {
     const teams: Record<Team, number[]> = { BLUE: [], ORANGE: [], SUBSTITUTE: [] };
     for (const [key, value] of fd.entries()) {
       const playerId = Number(key.slice(2));
@@ -113,7 +116,7 @@ export async function saveRoster(_: State, fd: FormData) {
 }
 
 export async function setResult(_: State, fd: FormData) {
-  return admin(async () => {
+  return admin('Maç sonucu kaydedildi.', async () => {
     const result = str(fd, 'result');
     if (!['BLUE', 'ORANGE', 'DRAW'].includes(result)) throw new UserError('Geçersiz sonuç.');
     must(await db().rpc('set_result', { p_match: id(fd), p_result: result }));
@@ -121,5 +124,5 @@ export async function setResult(_: State, fd: FormData) {
 }
 
 export async function togglePlayer(_: State, fd: FormData) {
-  return admin(async () => must(await db().from('players').update({ is_active: str(fd, 'active') === '1' }).eq('id', id(fd))));
+  return admin('Oyuncu durumu güncellendi.', async () => must(await db().from('players').update({ is_active: str(fd, 'active') === '1' }).eq('id', id(fd))));
 }

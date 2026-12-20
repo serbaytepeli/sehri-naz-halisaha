@@ -1,15 +1,18 @@
 // Veritabanı iş kuralları, gerçek migration dosyası gömülü PostgreSQL (PGlite) üzerinde test edilir.
 import { PGlite } from '@electric-sql/pglite';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { resultBlockReason, rosterChanged, type Roster } from '../lib/utils.ts';
 
-const MIGRATION = readFileSync(new URL('../supabase/migrations/0001_init.sql', import.meta.url), 'utf8');
+// Tüm migration'lar sırayla uygulanır (canlı ortamdaki sırayla aynı).
+const DIR = new URL('../supabase/migrations/', import.meta.url);
+const MIGRATIONS = readdirSync(DIR).filter((f) => f.endsWith('.sql')).sort().map((f) => readFileSync(new URL(f, DIR), 'utf8'));
 
 async function setup() {
   const pg = new PGlite();
   await pg.exec('create role anon; create role authenticated; create role service_role;'); // Supabase'deki roller
-  await pg.exec(MIGRATION);
+  for (const sql of MIGRATIONS) await pg.exec(sql);
 
   const one = async (sql: string, params: unknown[] = []) => (await pg.query<Record<string, unknown>>(sql, params)).rows[0];
   const login = async (first: string, last: string, phone: string) => Number((await one('select player_login($1, $2, $3) as id', [first, last, phone])).id);
@@ -205,4 +208,127 @@ test('pasife alınan oyuncunun geçmiş maç kaydı ve istatistiği korunur', as
   // Ama pasif oyuncu başka bir maça eklenemez.
   const next = await db.match();
   await assert.rejects(db.roster(next, [blue], []), /Pasif oyuncu/);
+});
+
+test('maç başlamadan sonuç girilemez; başladıktan sonra girilebilir', async () => {
+  const db = await setup();
+  const ids = await db.players(14);
+  const m = Number((await db.one("insert into matches (match_date) values (now() + interval '1 day') returning id")).id);
+  await db.roster(m, ids.slice(0, 7), ids.slice(7));
+  await assert.rejects(db.result(m, 'BLUE'), /başlamadan/);
+  assert.deepEqual(await db.one('select status, result from matches where id = $1', [m]), { status: 'SCHEDULED', result: null });
+  assert.deepEqual(await db.stats(ids[0]), record(0, 0, 0, 0));
+
+  await db.pg.query("update matches set match_date = now() - interval '1 minute' where id = $1", [m]);
+  await db.result(m, 'BLUE');
+  assert.deepEqual(await db.stats(ids[0]), record(1, 1, 0, 0));
+});
+
+test('0002 migration sonrası yetkiler korunur', async () => {
+  const db = await setup();
+  for (const role of ['anon', 'authenticated']) {
+    await db.pg.exec(`reset role; set role ${role}`);
+    await assert.rejects(db.pg.query("select set_result(1, 'BLUE')"), /permission denied/);
+  }
+  await db.pg.exec('reset role; set role service_role');
+  await assert.rejects(db.result(999, 'BLUE'), /Maç bulunamadı/);
+});
+
+// --- Kadro kaydı -> revalidation -> sonuç girişi akışı (MatchTools ile aynı kurallar) ---
+
+/** Sunucudaki kayıtlı kadro: admin sayfasının revalidation sonrası MatchTools'a verdiği `initial`. */
+async function persisted(db: Awaited<ReturnType<typeof setup>>, m: number): Promise<Roster> {
+  const rows = (await db.pg.query<{ player_id: number; team: Roster[number] }>('select player_id, team from match_players where match_id = $1', [m])).rows;
+  return Object.fromEntries(rows.map((r) => [Number(r.player_id), r.team]));
+}
+
+/** Ekrandaki kadroyu kaydeder (saveRoster action'ının çağırdığı fonksiyon). */
+const submit = (db: Awaited<ReturnType<typeof setup>>, m: number, local: Roster, correction = false) => {
+  const ids = (t: string) => Object.entries(local).filter(([, v]) => v === t).map(([id]) => Number(id));
+  return db.roster(m, ids('BLUE'), ids('ORANGE'), ids('SUBSTITUTE'), correction);
+};
+
+test('kayıt -> revalidation -> sonuç: kaydedilmemiş değişiklik sonucu kilitler, kayıttan sonra kilit kalkar', async () => {
+  const db = await setup();
+  const ids = await db.players(15);
+  const m = await db.match(); // geçmiş tarih: maç başlamış
+  const started = { cancelled: false, started: true };
+  await db.roster(m, ids.slice(0, 6), ids.slice(7, 14)); // mavi 6/7
+
+  let saved = await persisted(db, m);
+  let local: Roster = { ...saved };
+  assert.match(resultBlockReason(started, saved, local)!, /Mavi 6\/7/);
+  await assert.rejects(db.result(m, 'BLUE'), /7 oyuncu/);
+
+  // Ekranda 7. oyuncu eklendi ama kaydedilmedi: arayüz kilitli, veritabanı da hâlâ reddeder.
+  local = { ...local, [ids[6]]: 'BLUE', [ids[14]]: 'SUBSTITUTE' };
+  assert.ok(rosterChanged(saved, local));
+  assert.match(resultBlockReason(started, saved, local)!, /Kaydedilmemiş/);
+  await assert.rejects(db.result(m, 'BLUE'), /7 oyuncu/);
+
+  // Kaydet -> revalidation: sunucu kadrosu ekrandakiyle aynı, değişiklik yok, sonuç açık.
+  await submit(db, m, local);
+  saved = await persisted(db, m);
+  assert.equal(rosterChanged(saved, local), false);
+  assert.equal(resultBlockReason(started, saved, local), null);
+  await db.result(m, 'BLUE');
+  assert.deepEqual(await db.stats(ids[6]), record(1, 1, 0, 0));
+  assert.deepEqual(await db.stats(ids[14]), record(0, 0, 0, 0)); // yedek
+});
+
+test('sunucu kadrosu başka yoldan değişirse ekran ona eşitlenir (eski kadroyla sonuç açılmaz)', async () => {
+  const db = await setup();
+  const ids = await db.players(14);
+  const m = await db.match();
+  const started = { cancelled: false, started: true };
+  await db.roster(m, ids.slice(0, 7), ids.slice(7));
+  const shown = await persisted(db, m); // bu sekmede görünen kadro
+  assert.equal(resultBlockReason(started, shown, shown), null);
+
+  // Başka bir admin/sekme bir oyuncuyu çıkarır.
+  await db.roster(m, ids.slice(0, 6), ids.slice(7));
+  const fresh = await persisted(db, m);
+  // MatchTools kuralı: kayıtlı kadro değiştiyse ekrandaki kadro sunucudakine eşitlenir.
+  assert.ok(rosterChanged(shown, fresh));
+  const local = fresh;
+  assert.match(resultBlockReason(started, fresh, local)!, /Mavi 6\/7/);
+  await assert.rejects(db.result(m, 'BLUE'), /7 oyuncu/);
+});
+
+test('sonuç kilidi: gelecek ve iptal edilmiş maçlarda arayüz ve veritabanı aynı kararı verir', async () => {
+  const db = await setup();
+  const ids = await db.players(14);
+  const future = Number((await db.one("insert into matches (match_date) values (now() + interval '2 hours') returning id")).id);
+  await db.roster(future, ids.slice(0, 7), ids.slice(7));
+  const saved = await persisted(db, future);
+  assert.match(resultBlockReason({ cancelled: false, started: false }, saved, saved)!, /başlamadan/);
+  await assert.rejects(db.result(future, 'DRAW'), /başlamadan/);
+
+  const cancelled = await db.match();
+  await db.roster(cancelled, ids.slice(0, 7), ids.slice(7));
+  await db.pg.query("update matches set status = 'CANCELLED' where id = $1", [cancelled]);
+  const s2 = await persisted(db, cancelled);
+  assert.match(resultBlockReason({ cancelled: true, started: true }, s2, s2)!, /İptal edilmiş/);
+  await assert.rejects(db.result(cancelled, 'DRAW'), /İptal edilmiş/);
+});
+
+test('tamamlanan maçta kadro düzeltme -> revalidation -> sonuç düzeltme akışı korunur', async () => {
+  const db = await setup();
+  const { m, ids, blue, sub } = await db.fullMatch();
+  await db.result(m, 'BLUE');
+  const started = { cancelled: false, started: true };
+
+  let saved = await persisted(db, m);
+  const local: Roster = { ...saved, [blue]: 'SUBSTITUTE', [sub]: 'BLUE' };
+  assert.match(resultBlockReason(started, saved, local)!, /Kaydedilmemiş/);
+  await assert.rejects(submit(db, m, local), /düzeltme/); // açık düzeltme olmadan değişmez
+  await submit(db, m, local, true);
+
+  saved = await persisted(db, m);
+  assert.equal(rosterChanged(saved, local), false);
+  assert.equal(resultBlockReason(started, saved, local), null);
+  assert.deepEqual(await db.stats(sub), record(1, 1, 0, 0)); // istatistik yeniden hesaplandı
+  await db.result(m, 'ORANGE');
+  assert.deepEqual(await db.stats(sub), record(1, 0, 0, 1));
+  assert.deepEqual(await db.stats(ids[7]), record(1, 1, 0, 0));
 });
