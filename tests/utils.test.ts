@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { hashPassword, SESSION_MAX_AGE, signToken, verifyPassword, verifyToken } from '../lib/crypto.ts';
-import { fromLocalInput, nextWednesday, normalizeName, normalizePhone, rankPlayers, splitMatches, winRateText, type StatRow, type Status } from '../lib/utils.ts';
+import { fromLocalInput, nextWednesday, normalizeName, normalizePhone, rankPlayers, resultBlockReason, rosterChanged, splitMatches, winRateText, type StatRow, type Status } from '../lib/utils.ts';
 
 test('farklı telefon formatları aynı numaraya normalize edilir', () => {
   for (const input of ['05321234567', '5321234567', '+905321234567', '905321234567', '0532 123 45 67', '(0532) 123-45-67', '00905321234567']) {
@@ -108,4 +108,19 @@ test('maç listesinde hiçbir maç kaybolmaz; en yakın gelecek maç önce gelir
   // En yakın gelecek maç iptal edildiyse durumu korunur.
   assert.equal(splitMatches([m(1, '2026-12-16T19:00:00Z', 'CANCELLED'), m(2, '2026-12-23T19:00:00Z', 'SCHEDULED')], now).next?.status, 'CANCELLED');
   assert.equal(splitMatches([], now).next, undefined);
+});
+
+test('kadro karşılaştırması ve sonuç kilidi sırası', () => {
+  assert.equal(rosterChanged({ 1: 'BLUE', 2: '' }, { 1: 'BLUE' }), false); // '' ile eksik anahtar aynı
+  assert.equal(rosterChanged({ 1: 'BLUE' }, { 1: 'ORANGE' }), true);
+  assert.equal(rosterChanged({}, { 3: 'SUBSTITUTE' }), true);
+
+  const full = Object.fromEntries(Array.from({ length: 14 }, (_, i) => [i + 1, i < 7 ? 'BLUE' : 'ORANGE'])) as Record<number, 'BLUE' | 'ORANGE'>;
+  const open = { cancelled: false, started: true };
+  assert.equal(resultBlockReason(open, full, full), null);
+  // Öncelik: iptal > başlamadı > kaydedilmemiş değişiklik > eksik kadro
+  assert.match(resultBlockReason({ cancelled: true, started: false }, {}, { 1: 'BLUE' })!, /İptal/);
+  assert.match(resultBlockReason({ cancelled: false, started: false }, {}, { 1: 'BLUE' })!, /başlamadan/);
+  assert.match(resultBlockReason(open, {}, { 1: 'BLUE' })!, /Kaydedilmemiş/);
+  assert.match(resultBlockReason(open, { 1: 'BLUE' }, { 1: 'BLUE' })!, /Mavi 1\/7, Turuncu 0\/7/);
 });

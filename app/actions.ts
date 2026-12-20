@@ -63,11 +63,13 @@ async function admin(ok: string, fn: () => Promise<unknown>): Promise<State> {
   if (!(await getViewer()).admin) return { error: 'Bu işlem için admin girişi gerekir.' };
   try {
     await fn();
+    return { ok };
   } catch (e) {
     return { error: errorMessage(e) };
+  } finally {
+    // Başarısız işlemde de sayfa sunucudaki güncel veriyle yeniden çizilir (ör. başka sekmede değişen kadro).
+    revalidatePath('/', 'layout');
   }
-  revalidatePath('/', 'layout');
-  return { ok };
 }
 
 function matchDate(fd: FormData): string {

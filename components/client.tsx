@@ -5,7 +5,7 @@ import { usePathname } from 'next/navigation';
 import { startTransition, useActionState, useState, type ReactNode } from 'react';
 import type { State } from '@/app/actions';
 import { BallIcon, ResultText, SettingsIcon, TrophyIcon, UserIcon } from '@/components/ui';
-import type { Result, Team } from '@/lib/utils';
+import { resultBlockReason, rosterChanged, type Result, type Roster, type Team } from '@/lib/utils';
 
 type Action = (state: State, fd: FormData) => Promise<State>;
 
@@ -101,20 +101,19 @@ type MatchToolsProps = {
 
 /** Sonuç ve kadro yönetimi. Sonuç butonları kayıtlı kadroya ve maç saatine göre açılır; asıl kontrol veritabanındadır. */
 export function MatchTools({ matchId, completed, cancelled, started, result, players, initial, saveRoster, setResult }: MatchToolsProps) {
-  const [teams, setTeams] = useState<Record<number, Team | ''>>(initial);
+  const [teams, setTeams] = useState<Roster>(initial);
+  // Sunucudaki kayıtlı kadro değiştiğinde (kayıt sonrası revalidation, başka sekme/admin) ekrandaki kadro ona eşitlenir.
+  // Effect veya yeniden mount yok: React'in "render sırasında state ayarlama" kalıbı; başarı mesajı korunur.
+  const [saved, setSaved] = useState<Roster>(initial);
+  if (rosterChanged(saved, initial)) {
+    setSaved(initial);
+    setTeams(initial);
+  }
   const [query, setQuery] = useState('');
   const count = (t: Team) => Object.values(teams).filter((v) => v === t).length;
-  const saved = (t: Team) => Object.values(initial).filter((v) => v === t).length;
-  const dirty = players.some((p) => (teams[p.id] ?? '') !== (initial[p.id] ?? ''));
+  const dirty = rosterChanged(saved, teams);
+  const blocked = resultBlockReason({ cancelled, started }, saved, teams);
   const q = query.trim().toLocaleLowerCase('tr');
-
-  const blocked = !started
-    ? 'Maç başlamadan sonuç girilemez.'
-    : saved('BLUE') !== 7 || saved('ORANGE') !== 7
-      ? `Sonuç için kayıtlı kadroda iki takımda da 7 oyuncu olmalı (Mavi ${saved('BLUE')}/7, Turuncu ${saved('ORANGE')}/7).`
-      : dirty
-        ? 'Kaydedilmemiş kadro değişiklikleri var. Önce kadroyu kaydedin.'
-        : null;
 
   return (
     <>

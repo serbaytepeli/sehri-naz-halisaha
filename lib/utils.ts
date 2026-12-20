@@ -93,6 +93,29 @@ export function hasStarted(matchDate: string, now = Date.now()): boolean {
   return new Date(matchDate).getTime() <= now;
 }
 
+/** Kadro: oyuncu id -> liste ('' = kadroda değil). */
+export type Roster = Record<number, Team | ''>;
+
+/** İki kadro farklı mı? (Eksik anahtar '' sayılır.) */
+export function rosterChanged(a: Roster, b: Roster): boolean {
+  const ids = new Set([...Object.keys(a), ...Object.keys(b)].map(Number));
+  return [...ids].some((id) => (a[id] ?? '') !== (b[id] ?? ''));
+}
+
+/**
+ * Sonuç girişi neden kapalı? null = açık. Arayüz içindir; aynı kurallar veritabanında (set_result) da uygulanır.
+ * saved: sunucuda kayıtlı kadro, local: ekrandaki (kaydedilmemiş olabilir) kadro.
+ */
+export function resultBlockReason(match: { cancelled: boolean; started: boolean }, saved: Roster, local: Roster): string | null {
+  if (match.cancelled) return 'İptal edilmiş maça sonuç girilemez.';
+  if (!match.started) return 'Maç başlamadan sonuç girilemez.';
+  if (rosterChanged(saved, local)) return 'Kaydedilmemiş kadro değişiklikleri var. Önce kadroyu kaydedin.';
+  const count = (t: Team) => Object.values(saved).filter((v) => v === t).length;
+  if (count('BLUE') !== 7 || count('ORANGE') !== 7)
+    return `Sonuç için kayıtlı kadroda iki takımda da 7 oyuncu olmalı (Mavi ${count('BLUE')}/7, Turuncu ${count('ORANGE')}/7).`;
+  return null;
+}
+
 /** "16 Aralık 2026" (gün adı olmadan). */
 export function formatDay(d: string | Date): string {
   return new Date(d).toLocaleDateString('tr-TR', { timeZone: TZ, day: 'numeric', month: 'long', year: 'numeric' });
