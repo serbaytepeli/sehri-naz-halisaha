@@ -1,5 +1,88 @@
 import Link from 'next/link';
-import { formatDate, formatTime, RESULT_TEXT, STATUS_TEXT, type Result, type Status } from '@/lib/utils';
+import type { ReactNode } from 'react';
+import { formatDay, formatTime, formatWeekday, RESULT_TEXT, STATUS_TEXT, type Result, type Status } from '@/lib/utils';
+
+/* ---------- İkonlar (satır içi SVG, harici bağımlılık yok) ---------- */
+
+function Svg({ children, className = 'size-5' }: { children: ReactNode; className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      {children}
+    </svg>
+  );
+}
+
+export const BallIcon = ({ className }: { className?: string }) => (
+  <Svg className={className}>
+    <circle cx="12" cy="12" r="9" />
+    <path d="m12 7 3.5 2.5-1.3 4H9.8l-1.3-4z" />
+    <path d="M12 3v4m3.5 2.5 5-1.5m-6.3 5.5 2.8 4m-7.2-4-2.8 4m1.5-8-5-1.5" />
+  </Svg>
+);
+
+export const TrophyIcon = ({ className }: { className?: string }) => (
+  <Svg className={className}>
+    <path d="M8 21h8m-4-4v4M7 4h10v5a5 5 0 0 1-10 0z" />
+    <path d="M17 5h3v2a3 3 0 0 1-3 3M7 5H4v2a3 3 0 0 0 3 3" />
+  </Svg>
+);
+
+export const UserIcon = ({ className }: { className?: string }) => (
+  <Svg className={className}>
+    <circle cx="12" cy="8" r="4" />
+    <path d="M4 21a8 8 0 0 1 16 0" />
+  </Svg>
+);
+
+export const SettingsIcon = ({ className }: { className?: string }) => (
+  <Svg className={className}>
+    <path d="M4 6h9m4 0h3M4 12h3m4 0h9M4 18h11m4 0h1" />
+    <circle cx="15" cy="6" r="2" />
+    <circle cx="9" cy="12" r="2" />
+    <circle cx="17" cy="18" r="2" />
+  </Svg>
+);
+
+const ChevronIcon = () => (
+  <Svg className="size-5 shrink-0 text-gray-400">
+    <path d="m9 6 6 6-6 6" />
+  </Svg>
+);
+
+const JERSEY = 'M8 2 3 5l2 5 3-1v12h8V9l3 1 2-5-5-3a4 4 0 0 1-8 0z';
+
+export function Jersey({ color, className = 'size-6' }: { color: 'blue' | 'orange' | 'gray'; className?: string }) {
+  const fill = { blue: '#2563eb', orange: '#ea580c', gray: '#6b7280' }[color];
+  return (
+    <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+      <path d={JERSEY} fill={fill} stroke="#fff" strokeWidth="1" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+/** Sade halısaha çizimi: solda mavi, sağda turuncu forma. */
+export function Pitch() {
+  return (
+    <svg viewBox="0 0 320 130" className="h-auto w-full rounded-xl" aria-hidden="true">
+      <rect width="320" height="130" fill="#166534" />
+      {[0, 2, 4, 6].map((i) => (
+        <rect key={i} x={i * 40} width="40" height="130" fill="#15803d" />
+      ))}
+      <g fill="none" stroke="#fff" strokeOpacity=".75" strokeWidth="2">
+        <rect x="8" y="8" width="304" height="114" rx="2" />
+        <path d="M160 8v114" />
+        <circle cx="160" cy="65" r="20" />
+        <rect x="8" y="37" width="34" height="56" />
+        <rect x="278" y="37" width="34" height="56" />
+      </g>
+      <circle cx="160" cy="65" r="3" fill="#fff" />
+      <path d={JERSEY} transform="translate(66 37) scale(2.4)" fill="#2563eb" stroke="#fff" strokeWidth=".6" strokeLinejoin="round" />
+      <path d={JERSEY} transform="translate(196 37) scale(2.4)" fill="#ea580c" stroke="#fff" strokeWidth=".6" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+/* ---------- Durum ve sonuç ---------- */
 
 const STATUS_COLOR: Record<Status, string> = {
   SCHEDULED: 'bg-green-100 text-green-800',
@@ -8,59 +91,86 @@ const STATUS_COLOR: Record<Status, string> = {
 };
 
 export function StatusBadge({ status }: { status: Status }) {
-  return <span className={`whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-semibold ${STATUS_COLOR[status]}`}>{STATUS_TEXT[status]}</span>;
+  return <span className={`inline-block whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-semibold ${STATUS_COLOR[status]}`}>{STATUS_TEXT[status]}</span>;
 }
+
+const RESULT_COLOR: Record<Result, string> = { BLUE: 'text-blue-700', ORANGE: 'text-orange-700', DRAW: 'text-gray-700' };
 
 export function ResultText({ result }: { result: Result }) {
-  const color = { BLUE: 'text-blue-700', ORANGE: 'text-orange-600', DRAW: 'text-gray-700' }[result];
-  return <span className={`font-semibold ${color}`}>{RESULT_TEXT[result]}</span>;
+  return <span className={`font-semibold ${RESULT_COLOR[result]}`}>{RESULT_TEXT[result]}</span>;
 }
 
-export function TeamList({ title, names, color }: { title: string; names: string[]; color: 'blue' | 'orange' | 'gray' }) {
-  const style = {
-    blue: 'border-blue-600 bg-blue-50 text-blue-800',
-    orange: 'border-orange-500 bg-orange-50 text-orange-700',
-    gray: 'border-gray-400 bg-white text-gray-700',
-  }[color];
+export function EmptyState({ title, children }: { title: string; children?: ReactNode }) {
   return (
-    <section className={`rounded-xl border-l-4 p-4 shadow-sm ${style}`}>
-      <h2 className="mb-2 font-bold">
-        {title} ({names.length})
+    <div className="card text-center">
+      <BallIcon className="mx-auto mb-2 size-8 text-gray-300" />
+      <p className="font-semibold text-gray-700">{title}</p>
+      {children && <p className="mt-1 text-sm text-gray-500">{children}</p>}
+    </div>
+  );
+}
+
+/* ---------- Takım listesi ---------- */
+
+const TEAM_STYLE = {
+  blue: { box: 'border-blue-600', head: 'bg-blue-600 text-white' },
+  orange: { box: 'border-orange-600', head: 'bg-orange-600 text-white' },
+  gray: { box: 'border-gray-300', head: 'bg-gray-100 text-gray-800' },
+};
+
+export function TeamList({ title, names, color, max }: { title: string; names: string[]; color: 'blue' | 'orange' | 'gray'; max?: number }) {
+  const style = TEAM_STYLE[color];
+  return (
+    <section className={`overflow-hidden rounded-2xl border-2 bg-white shadow-sm ${style.box}`}>
+      <h2 className={`flex items-center justify-between gap-2 px-4 py-2.5 font-bold ${style.head}`}>
+        <span className="flex items-center gap-2">
+          <Jersey color={color} className="size-5" />
+          {title}
+        </span>
+        <span className="text-sm font-semibold tabular-nums">{max ? `${names.length}/${max}` : names.length}</span>
       </h2>
       {names.length ? (
-        <ol className="list-decimal space-y-1 pl-5 text-gray-900">
+        <ol className="divide-y divide-gray-100">
           {names.map((n, i) => (
-            <li key={i}>{n}</li>
+            <li key={i} className="flex items-center gap-3 px-4 py-2.5">
+              <span className="w-5 shrink-0 text-right text-sm tabular-nums text-gray-400">{i + 1}</span>
+              <span className="min-w-0 break-words">{n}</span>
+            </li>
           ))}
         </ol>
       ) : (
-        <p className="text-sm text-gray-500">Henüz oyuncu yok.</p>
+        <p className="px-4 py-4 text-sm text-gray-500">{color === 'gray' ? 'Yedek oyuncu yok.' : 'Bu takıma henüz oyuncu eklenmedi.'}</p>
       )}
     </section>
   );
 }
 
-/** Maç listesi kartı: tarih, saat ve sonuç ya da durum. */
+/* ---------- Maç kartı ---------- */
+
+/** Maç listesi kartı: tarih, saat, durum ve sonuç. Kartın tamamı tıklanabilir. */
 export function MatchCard({ match: m, past }: { match: { id: number; match_date: string; status: Status; result: Result | null }; past?: boolean }) {
+  const [day, month] = formatDay(m.match_date).split(' ');
   return (
-    <Link href={`/mac/${m.id}`} className="card flex items-center justify-between gap-2">
-      <div>
-        <p className="font-medium">
-          {formatDate(m.match_date)} · {formatTime(m.match_date)}
-        </p>
-        <p className="text-sm">
+    <Link href={`/mac/${m.id}`} className="card-link flex items-center gap-3">
+      <span className="flex w-14 shrink-0 flex-col items-center rounded-xl bg-surface py-1.5 text-green-800">
+        <span className="text-xl font-bold leading-none tabular-nums">{day}</span>
+        <span className="text-xs font-medium">{month}</span>
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block text-sm text-gray-600">
+          {formatWeekday(m.match_date)} · {formatTime(m.match_date)}
+        </span>
+        <span className="mt-0.5 block text-sm">
           {m.result ? (
             <ResultText result={m.result} />
-          ) : m.status === 'CANCELLED' ? (
-            <span className="font-semibold text-red-600">İptal edildi</span>
-          ) : past ? (
+          ) : m.status === 'SCHEDULED' && past ? (
             <span className="text-gray-500">Sonuç bekleniyor</span>
           ) : (
-            <span className="font-semibold text-green-800">Planlandı</span>
+            <StatusBadge status={m.status} />
           )}
-        </p>
-      </div>
-      <span className="text-sm text-green-800">Detay ›</span>
+        </span>
+      </span>
+      <ChevronIcon />
     </Link>
   );
 }

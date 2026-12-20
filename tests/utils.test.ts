@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { hashPassword, SESSION_MAX_AGE, signToken, verifyPassword, verifyToken } from '../lib/crypto.ts';
-import { fromLocalInput, nextWednesday, normalizeName, normalizePhone, rankPlayers, splitMatches, type StatRow, type Status } from '../lib/utils.ts';
+import { fromLocalInput, nextWednesday, normalizeName, normalizePhone, rankPlayers, splitMatches, winRateText, type StatRow, type Status } from '../lib/utils.ts';
 
 test('farklı telefon formatları aynı numaraya normalize edilir', () => {
   for (const input of ['05321234567', '5321234567', '+905321234567', '905321234567', '0532 123 45 67', '(0532) 123-45-67', '00905321234567']) {
@@ -42,13 +42,34 @@ test('admin şifresi hash ile doğrulanır', () => {
   assert.ok(!verifyPassword('çok-gizli-şifre', 'bozuk'));
 });
 
-test('liderlik tablosu galibiyet, yüzde ve alfabeye göre sıralanır', () => {
-  const row = (first_name: string, wins: number, played: number): StatRow => ({ id: 0, first_name, last_name: 'X', played, wins, draws: 0, losses: played - wins });
-  const ranked = rankPlayers([row('Zeki', 3, 6), row('Ali', 3, 4), row('Çetin', 3, 4), row('Mehmet', 5, 10), row('Burak', 0, 0), row('Can', 0, 2)]);
+test('liderlik tablosu galibiyet, yüzde ve alfabeye göre sıralanır; maç oynamayanlar en sonda', () => {
+  let id = 0;
+  const row = (first_name: string, wins: number, played: number, draws = 0): StatRow => ({ id: ++id, first_name, last_name: 'X', played, wins, draws, losses: played - wins - draws });
+  const ranked = rankPlayers([
+    row('Ahmet', 0, 0), // hiç oynamadı: oynamış ve hiç kazanamamış oyuncuların da arkasında
+    row('Zeki', 3, 6),
+    row('Ali', 3, 4),
+    row('Çetin', 3, 4),
+    row('Mehmet', 5, 10),
+    row('Burak', 0, 0),
+    row('Can', 0, 2, 1),
+    row('Deniz', 0, 3),
+  ]);
   assert.deepEqual(
     ranked.map((r) => r.first_name),
-    ['Mehmet', 'Ali', 'Çetin', 'Zeki', 'Burak', 'Can'],
+    ['Mehmet', 'Ali', 'Çetin', 'Zeki', 'Can', 'Deniz', 'Ahmet', 'Burak'],
   );
+  // Tam eşitlikte id ile belirleyici sıralama; giriş sırası sonucu değiştirmez.
+  const twins = [{ ...row('Eşit', 1, 2), id: 9 }, { ...row('Eşit', 1, 2), id: 8 }];
+  assert.deepEqual(rankPlayers(twins).map((r) => r.id), [8, 9]);
+  assert.deepEqual(rankPlayers([...twins].reverse()).map((r) => r.id), [8, 9]);
+});
+
+test('galibiyet yüzdesi: maç oynamayan için uzun çizgi, oynayıp kazanamayan için %0', () => {
+  const r = { id: 1, first_name: 'A', last_name: 'B', draws: 0 };
+  assert.equal(winRateText({ ...r, played: 0, wins: 0, losses: 0 }), '—');
+  assert.equal(winRateText({ ...r, played: 3, wins: 0, losses: 3 }), '%0');
+  assert.equal(winRateText({ ...r, played: 3, wins: 2, losses: 1 }), '%67');
 });
 
 test('varsayılan maç tarihi sıradaki çarşamba 22.00 (İstanbul)', () => {

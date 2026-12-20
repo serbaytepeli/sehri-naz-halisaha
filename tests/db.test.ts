@@ -1,15 +1,17 @@
 // Veritabanı iş kuralları, gerçek migration dosyası gömülü PostgreSQL (PGlite) üzerinde test edilir.
 import { PGlite } from '@electric-sql/pglite';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
-const MIGRATION = readFileSync(new URL('../supabase/migrations/0001_init.sql', import.meta.url), 'utf8');
+// Tüm migration'lar sırayla uygulanır (canlı ortamdaki sırayla aynı).
+const DIR = new URL('../supabase/migrations/', import.meta.url);
+const MIGRATIONS = readdirSync(DIR).filter((f) => f.endsWith('.sql')).sort().map((f) => readFileSync(new URL(f, DIR), 'utf8'));
 
 async function setup() {
   const pg = new PGlite();
   await pg.exec('create role anon; create role authenticated; create role service_role;'); // Supabase'deki roller
-  await pg.exec(MIGRATION);
+  for (const sql of MIGRATIONS) await pg.exec(sql);
 
   const one = async (sql: string, params: unknown[] = []) => (await pg.query<Record<string, unknown>>(sql, params)).rows[0];
   const login = async (first: string, last: string, phone: string) => Number((await one('select player_login($1, $2, $3) as id', [first, last, phone])).id);
@@ -205,4 +207,28 @@ test('pasife alınan oyuncunun geçmiş maç kaydı ve istatistiği korunur', as
   // Ama pasif oyuncu başka bir maça eklenemez.
   const next = await db.match();
   await assert.rejects(db.roster(next, [blue], []), /Pasif oyuncu/);
+});
+
+test('maç başlamadan sonuç girilemez; başladıktan sonra girilebilir', async () => {
+  const db = await setup();
+  const ids = await db.players(14);
+  const m = Number((await db.one("insert into matches (match_date) values (now() + interval '1 day') returning id")).id);
+  await db.roster(m, ids.slice(0, 7), ids.slice(7));
+  await assert.rejects(db.result(m, 'BLUE'), /başlamadan/);
+  assert.deepEqual(await db.one('select status, result from matches where id = $1', [m]), { status: 'SCHEDULED', result: null });
+  assert.deepEqual(await db.stats(ids[0]), record(0, 0, 0, 0));
+
+  await db.pg.query("update matches set match_date = now() - interval '1 minute' where id = $1", [m]);
+  await db.result(m, 'BLUE');
+  assert.deepEqual(await db.stats(ids[0]), record(1, 1, 0, 0));
+});
+
+test('0002 migration sonrası yetkiler korunur', async () => {
+  const db = await setup();
+  for (const role of ['anon', 'authenticated']) {
+    await db.pg.exec(`reset role; set role ${role}`);
+    await assert.rejects(db.pg.query("select set_result(1, 'BLUE')"), /permission denied/);
+  }
+  await db.pg.exec('reset role; set role service_role');
+  await assert.rejects(db.result(999, 'BLUE'), /Maç bulunamadı/);
 });

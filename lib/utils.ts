@@ -29,10 +29,22 @@ export function winRate(r: StatRow): number {
   return r.played ? (r.wins / r.played) * 100 : 0;
 }
 
-/** Galibiyet > galibiyet yüzdesi > alfabetik. */
+/** Galibiyet > galibiyet yüzdesi > alfabetik > id. Hiç maç oynamamış oyuncular her zaman en sonda. */
 export function rankPlayers(rows: StatRow[]): StatRow[] {
   const name = (r: StatRow) => `${r.first_name} ${r.last_name}`;
-  return [...rows].sort((a, b) => b.wins - a.wins || winRate(b) - winRate(a) || name(a).localeCompare(name(b), 'tr'));
+  return [...rows].sort(
+    (a, b) =>
+      Number(b.played > 0) - Number(a.played > 0) ||
+      b.wins - a.wins ||
+      winRate(b) - winRate(a) ||
+      name(a).localeCompare(name(b), 'tr') ||
+      a.id - b.id,
+  );
+}
+
+/** Galibiyet yüzdesi metni; hiç maç oynamamışsa uzun çizgi. */
+export function winRateText(r: StatRow): string {
+  return r.played ? `%${Math.round(winRate(r))}` : '—';
 }
 
 /** Date -> İstanbul saatine göre "YYYY-MM-DDTHH:mm" (datetime-local değeri). */
@@ -74,6 +86,20 @@ export function splitMatches<T extends { match_date: string; status: Status }>(a
 
 export function formatDate(d: string | Date): string {
   return new Date(d).toLocaleDateString('tr-TR', { timeZone: TZ, day: 'numeric', month: 'long', year: 'numeric', weekday: 'long' });
+}
+
+/** Maç başladı mı? (Sonuç ancak başlama saatinden sonra girilebilir; asıl kontrol veritabanında.) */
+export function hasStarted(matchDate: string, now = Date.now()): boolean {
+  return new Date(matchDate).getTime() <= now;
+}
+
+/** "16 Aralık 2026" (gün adı olmadan). */
+export function formatDay(d: string | Date): string {
+  return new Date(d).toLocaleDateString('tr-TR', { timeZone: TZ, day: 'numeric', month: 'long', year: 'numeric' });
+}
+
+export function formatWeekday(d: string | Date): string {
+  return new Date(d).toLocaleDateString('tr-TR', { timeZone: TZ, weekday: 'long' });
 }
 
 export function formatTime(d: string | Date): string {

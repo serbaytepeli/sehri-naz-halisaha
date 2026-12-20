@@ -62,13 +62,37 @@ npm run build
 
 ## 6. SQL migration dosyalarını çalıştırma
 
+`supabase/migrations/` klasöründeki dosyalar **numara sırasıyla** çalıştırılır (`0001`, `0002`, …). Yeni kurulumda:
+
 1. Supabase Dashboard'da **SQL Editor** → **New query** açın.
 2. `supabase/migrations/0001_init.sql` dosyasının tüm içeriğini yapıştırın ve **Run** düğmesine basın.
-3. **Table Editor**'da `players`, `matches`, `match_players` ve `rate_limits` tablolarının oluştuğunu kontrol edin.
+3. Yeni bir sorgu açıp `supabase/migrations/0002_result_after_start.sql` dosyasını aynı şekilde çalıştırın.
+4. **Table Editor**'da `players`, `matches`, `match_players` ve `rate_limits` tablolarının oluştuğunu kontrol edin.
 
 Bu migration tüm tablolarda RLS'yi açar ve `anon` ile `authenticated` rollerinin tüm yetkilerini kaldırır. Tarayıcıdan veritabanına doğrudan erişilemez. Bütün işlemler Next.js sunucusundan, gizli anahtarla yapılır.
 
-> Migration'ı yalnızca bir kez çalıştırın. Tekrar çalıştırırsanız "already exists" hatası verir.
+> `0001_init.sql` yalnızca bir kez çalıştırılır; tekrar çalıştırılırsa "already exists" hatası verir. Daha önce uygulanmış bir migration dosyasını değiştirmeyin; değişiklikler yeni numaralı dosyalarla yapılır.
+
+### 6.1. Mevcut kurulumu güncelleme: `0002_result_after_start.sql`
+
+Bu migration, maç başlama saatinden önce sonuç girilmesini veritabanı seviyesinde engeller. Yalnızca `set_result` fonksiyonunu günceller: tablo silmez veya yeniden oluşturmaz, veriye dokunmaz, yetkileri aynı bırakır ve tekrar çalıştırılması güvenlidir. Eski uygulama sürümüyle de uyumludur.
+
+**Yeni uygulama sürümünü yayınlamadan ÖNCE** uygulayın:
+
+1. Supabase Dashboard → **SQL Editor** → **New query**.
+2. `supabase/migrations/0002_result_after_start.sql` dosyasının tüm içeriğini yapıştırın ve **Run** düğmesine basın. "Success. No rows returned" görmelisiniz.
+3. Doğrulamak için yeni bir sorguda şunu çalıştırın:
+
+   ```sql
+   select
+     position('Maç başlamadan' in prosrc) > 0 as guncel,
+     has_function_privilege('anon', oid, 'execute') as anon_erisimi,
+     has_function_privilege('service_role', oid, 'execute') as sunucu_erisimi
+   from pg_proc where proname = 'set_result';
+   ```
+
+   Beklenen sonuç: `guncel = true`, `anon_erisimi = false`, `sunucu_erisimi = true`.
+4. Bundan sonra uygulamanın yeni sürümünü yayınlayın (PR'ı `main`'e merge edin; Vercel otomatik deploy eder).
 
 ## 7. Admin şifre hash'i oluşturma
 
@@ -116,7 +140,7 @@ Lokal ortamda bu değerler `.env.local` dosyasına yazılır. `.env*` dosyaları
 1. Yönetim panelinde **Yeni Maç Oluştur** alanında sıradaki çarşamba 22.00 hazır gelir. **Maç Oluştur** düğmesine basın.
 2. **Maçlar** listesinden maçı seçin.
 3. **Takımlar ve Yedekler** bölümünde her oyuncu için Mavi, Turuncu veya Yedek seçin. Arama kutusunu kullanabilirsiniz. Sonra **Kadroyu Kaydet** düğmesine basın.
-4. Maçtan sonra **Mavi Kazandı**, **Beraberlik** veya **Turuncu Kazandı** düğmelerinden birine basın. Sonuç girilebilmesi için iki takımda da 7 oyuncu olmalıdır.
+4. Maç başladıktan sonra **Mavi Kazandı**, **Beraberlik** veya **Turuncu Kazandı** düğmelerinden birine basın. Sonuç düğmeleri şu durumlarda kapalıdır ve nedeni altında yazar: maç saati henüz gelmemişse, kayıtlı kadroda iki takımda 7'şer oyuncu yoksa veya kaydedilmemiş kadro değişikliği varsa. Aynı kurallar veritabanında da uygulanır.
 5. Yanlış girilen bir sonuç aynı düğmelerle düzeltilir. Tamamlanmış bir maçın kadrosu **Kadroyu Düzelt** ile değiştirilir ve istatistikler yeniden hesaplanır.
 
 ## 13. Canlı ortam doğrulama adımları
