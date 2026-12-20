@@ -3,9 +3,9 @@ import { adminLogin, createMatch, saveRoster, setMatchStatus, setResult, toggleP
 import { Form, MatchTools } from '@/components/client';
 import { ResultText, StatusBadge } from '@/components/ui';
 import { db, must } from '@/lib/db';
-import { fullName, getMatch } from '@/lib/queries';
+import { fullName, getCopySource, getMatch } from '@/lib/queries';
 import { getViewer } from '@/lib/session';
-import { formatDate, formatTime, fromLocalInput, hasStarted, nextWednesday, toLocalInput, type Result, type Status, type Team } from '@/lib/utils';
+import { formatDate, formatDay, formatTime, fromLocalInput, hasStarted, nextWednesday, toLocalInput, type Result, type Status, type Team } from '@/lib/utils';
 
 type Player = { id: number; first_name: string; last_name: string; is_active: boolean };
 
@@ -24,6 +24,7 @@ export default async function AdminPage({ searchParams }: PageProps<'/admin'>) {
   const taken = new Set(matches.map((m) => toLocalInput(new Date(m.match_date))));
   let defaultDate = nextWednesday();
   while (taken.has(defaultDate)) defaultDate = nextWednesday(fromLocalInput(defaultDate)!);
+  const source = await getCopySource(fromLocalInput(defaultDate)!.toISOString());
 
   return (
     <>
@@ -43,6 +44,27 @@ export default async function AdminPage({ searchParams }: PageProps<'/admin'>) {
             className="input flex-1 basis-48"
           />
           <button className="btn">Maç Oluştur</button>
+          {source && (
+            // Kaynak değişince (ör. kayıt reddedildikten sonra) önizleme ve kutu yenilenir; formun mesajı korunur.
+            <label key={`${source.id}-${source.version}`} className="flex w-full cursor-pointer items-start gap-3 rounded-xl border border-gray-200 bg-surface p-3">
+              <input type="checkbox" name="copy" value="1" defaultChecked className="mt-1 size-5 shrink-0 accent-green-800" />
+              <input type="hidden" name="source" value={source.id} />
+              <input type="hidden" name="source_version" value={source.version} />
+              <span className="min-w-0 text-sm">
+                <span className="block font-semibold">Önceki maçın kadrosunu kopyala</span>
+                <span className="block text-gray-600">
+                  Kaynak: {formatDay(source.date)} · {formatTime(source.date)}
+                </span>
+                <span className="mt-1 flex flex-wrap gap-1.5 text-xs font-semibold">
+                  <span className="rounded-full bg-blue-100 px-2 py-0.5 text-blue-800">Mavi {source.blue}</span>
+                  <span className="rounded-full bg-orange-100 px-2 py-0.5 text-orange-800">Turuncu {source.orange}</span>
+                  <span className="rounded-full bg-gray-200 px-2 py-0.5 text-gray-700">Yedek {source.subs}</span>
+                  <span className="rounded-full bg-green-100 px-2 py-0.5 text-green-800">Toplam {source.total} oyuncu</span>
+                </span>
+                <span className="mt-1 block text-xs text-gray-500">Gelemeyecekler, pasif oyuncular ve maç sonucu kopyalanmaz.</span>
+              </span>
+            </label>
+          )}
         </Form>
       </section>
 
@@ -159,6 +181,7 @@ function MatchEditor({ match, players }: { match: NonNullable<Awaited<ReturnType
       <MatchTools
         key={match.id}
         matchId={match.id}
+        version={match.roster_version}
         completed={completed}
         cancelled={match.status === 'CANCELLED'}
         started={hasStarted(match.match_date)}

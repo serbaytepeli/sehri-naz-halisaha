@@ -82,8 +82,24 @@ function matchDate(fd: FormData): string {
   return d.toISOString();
 }
 
+/** Negatif olmayan tam sayı veya hata (form alanları için; kadro sürümü 0 olabilir). */
+function int(fd: FormData, key: string): number {
+  const n = Number(fd.get(key));
+  if (!Number.isSafeInteger(n) || n < 0) throw new UserError('Geçersiz kayıt.');
+  return n;
+}
+
 export async function createMatch(_: State, fd: FormData) {
-  return admin('Maç oluşturuldu.', async () => must(await db().from('matches').insert({ match_date: matchDate(fd) })));
+  const copy = str(fd, 'copy') === '1';
+  return admin(copy ? 'Maç oluşturuldu, önceki maçın kadrosu kopyalandı.' : 'Maç oluşturuldu.', async () =>
+    must(
+      await db().rpc('create_match', {
+        p_date: matchDate(fd),
+        p_copy_from: copy ? int(fd, 'source') : null,
+        p_source_version: copy ? int(fd, 'source_version') : null,
+      }),
+    ),
+  );
 }
 
 export async function updateMatchDate(_: State, fd: FormData) {
@@ -101,7 +117,7 @@ export async function setMatchStatus(_: State, fd: FormData) {
 
 export async function saveRoster(_: State, fd: FormData) {
   return admin('Kadro kaydedildi.', async () => {
-    const teams: Record<Team, number[]> = { BLUE: [], ORANGE: [], SUBSTITUTE: [] };
+    const teams: Record<Team, number[]> = { BLUE: [], ORANGE: [], SUBSTITUTE: [], UNAVAILABLE: [] };
     for (const [key, value] of fd.entries()) {
       const playerId = Number(key.slice(2));
       if (!key.startsWith('t_') || !Number.isSafeInteger(playerId) || typeof value !== 'string' || !(value in teams)) continue;
@@ -113,7 +129,9 @@ export async function saveRoster(_: State, fd: FormData) {
         p_blue: teams.BLUE,
         p_orange: teams.ORANGE,
         p_subs: teams.SUBSTITUTE,
+        p_unavailable: teams.UNAVAILABLE,
         p_correction: str(fd, 'correction') === '1',
+        p_version: int(fd, 'version'),
       }),
     );
   });
@@ -129,4 +147,23 @@ export async function setResult(_: State, fd: FormData) {
 
 export async function togglePlayer(_: State, fd: FormData) {
   return admin('Oyuncu durumu güncellendi.', async () => must(await db().from('players').update({ is_active: str(fd, 'active') === '1' }).eq('id', id(fd))));
+}
+
+/**
+ * Oyuncu kendi katılım durumunu bildirir. Oyuncu kimliği yalnızca imzalı oturumdan alınır; formdan oyuncu id'si okunmaz.
+ * Kurallar (kadroda olma, planlanmış ve başlamamış maç) veritabanında set_attendance ile uygulanır.
+ */
+export async function setAttendance(_: State, fd: FormData): Promise<State> {
+  const { playerId } = await getViewer();
+  if (!playerId) return { error: 'Bu işlem için oyuncu girişi gerekir.' };
+  const available = str(fd, 'available') === '1';
+  try {
+    const team = must<Team>(await db().rpc('set_attendance', { p_match: id(fd), p_player: playerId, p_available: available }));
+    if (!available) return { ok: 'Katılamayacağın bildirildi. Yönetici kadroyu yeniden düzenleyebilir.' };
+    return { ok: team === 'SUBSTITUTE' ? 'Katılım durumun güncellendi. Yedek listesine eklendin.' : 'Zaten kadrodasın.' };
+  } catch (e) {
+    return { error: errorMessage(e) };
+  } finally {
+    revalidatePath('/', 'layout');
+  }
 }

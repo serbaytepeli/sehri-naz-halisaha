@@ -1,5 +1,6 @@
 export const TZ = 'Europe/Istanbul';
-export type Team = 'BLUE' | 'ORANGE' | 'SUBSTITUTE';
+/** UNAVAILABLE: gelemeyecek. Takım sınırına, yedeklere ve istatistiklere girmez. */
+export type Team = 'BLUE' | 'ORANGE' | 'SUBSTITUTE' | 'UNAVAILABLE';
 export type Result = 'BLUE' | 'ORANGE' | 'DRAW';
 export type Status = 'SCHEDULED' | 'CANCELLED' | 'COMPLETED';
 
@@ -129,5 +130,6 @@ export function formatTime(d: string | Date): string {
   return new Date(d).toLocaleTimeString('tr-TR', { timeZone: TZ, hour: '2-digit', minute: '2-digit' }).replace(':', '.');
 }
 
+export const TEAM_TEXT: Record<Team, string> = { BLUE: 'Mavi Takım', ORANGE: 'Turuncu Takım', SUBSTITUTE: 'Yedek', UNAVAILABLE: 'Gelemeyecek' };
 export const STATUS_TEXT: Record<Status, string> = { SCHEDULED: 'Planlandı', CANCELLED: 'İptal edildi', COMPLETED: 'Tamamlandı' };
 export const RESULT_TEXT: Record<Result, string> = { BLUE: 'Mavi Takım Kazandı', ORANGE: 'Turuncu Takım Kazandı', DRAW: 'Beraberlik' };
