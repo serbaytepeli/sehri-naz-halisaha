@@ -2,7 +2,7 @@
 
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
-import { safeEqual, verifyPassword } from '@/lib/crypto';
+import { checkAdminLogin, type AdminRow } from '@/lib/crypto';
 import { db, errorMessage, must, UserError } from '@/lib/db';
 import { clearSessions, clientKey, getViewer, setSession } from '@/lib/session';
 import { fromLocalInput, normalizeName, normalizePhone, type Team } from '@/lib/utils';
@@ -38,15 +38,19 @@ export async function playerLogin(_: State, fd: FormData): Promise<State> {
 }
 
 export async function adminLogin(_: State, fd: FormData): Promise<State> {
-  const { ADMIN_USERNAME: user, ADMIN_PASSWORD_HASH: hash } = process.env;
-  if (!user || !hash) return { error: 'Admin hesabı yapılandırılmamış.' };
   try {
     await rateLimit(await clientKey('admin'), 5, 900);
     await rateLimit('admin:all', 50, 3600);
-    // Kullanıcı adı yanlış olsa da şifre kontrolü yapılır (zamanlama farkı oluşmasın).
-    const passwordOk = verifyPassword(str(fd, 'password'), hash);
-    if (!safeEqual(str(fd, 'username'), user) || !passwordOk) return { error: 'Kullanıcı adı veya şifre hatalı.' };
-    await setSession('admin');
+    const row = must<AdminRow | null>(
+      await db()
+        .from('admins')
+        .select('id, password_hash, is_active')
+        .eq('username', str(fd, 'username').trim())
+        .maybeSingle(),
+    );
+    // Kullanıcı yok, pasif veya şifre yanlış: hepsinde aynı mesaj (hesap varlığı sızmaz).
+    if (!checkAdminLogin(row, str(fd, 'password'))) return { error: 'Kullanıcı adı veya şifre hatalı.' };
+    await setSession('admin', row.id, row.password_hash);
   } catch (e) {
     return { error: errorMessage(e) };
   }

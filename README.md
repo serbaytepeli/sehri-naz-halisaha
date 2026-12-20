@@ -67,7 +67,9 @@ npm run build
 1. Supabase Dashboard'da **SQL Editor** → **New query** açın.
 2. `supabase/migrations/0001_init.sql` dosyasının tüm içeriğini yapıştırın ve **Run** düğmesine basın.
 3. Yeni bir sorgu açıp `supabase/migrations/0002_result_after_start.sql` dosyasını aynı şekilde çalıştırın.
-4. **Table Editor**'da `players`, `matches`, `match_players` ve `rate_limits` tablolarının oluştuğunu kontrol edin.
+4. Yeni bir sorgu açıp `supabase/migrations/0003_multiple_admins.sql` dosyasını aynı şekilde çalıştırın.
+5. **Table Editor**'da `players`, `matches`, `match_players`, `rate_limits` ve `admins` tablolarının oluştuğunu kontrol edin.
+6. Bölüm 7'deki "Admin ekleme" adımıyla ilk admin hesabını oluşturun.
 
 Bu migration tüm tablolarda RLS'yi açar ve `anon` ile `authenticated` rollerinin tüm yetkilerini kaldırır. Tarayıcıdan veritabanına doğrudan erişilemez. Bütün işlemler Next.js sunucusundan, gizli anahtarla yapılır.
 
@@ -94,15 +96,81 @@ Bu migration, maç başlama saatinden önce sonuç girilmesini veritabanı seviy
    Beklenen sonuç: `guncel = true`, `anon_erisimi = false`, `sunucu_erisimi = true`.
 4. Bundan sonra uygulamanın yeni sürümünü yayınlayın (PR'ı `main`'e merge edin; Vercel otomatik deploy eder).
 
-## 7. Admin şifre hash'i oluşturma
+### 6.2. Mevcut kurulumu güncelleme: `0003_multiple_admins.sql` (birden fazla admin)
 
-Şifre düz metin olarak saklanmaz, scrypt ile hash'lenir:
+Bu migration yalnızca yeni `admins` tablosunu ekler. Oyuncu, maç ve kadro verilerine dokunmaz. Eski uygulama sürümü bu tabloyu kullanmadığı için önceden çalıştırılması güvenlidir. Yeni sürüm ise admin girişini **yalnızca** bu tablodan yapar: Vercel'deki `ADMIN_USERNAME` / `ADMIN_PASSWORD_HASH` değerleri artık okunmaz. Bu yüzden mevcut admin hesabı, yeni sürüm yayınlanmadan **önce** tabloya taşınmalıdır. Admin kilitlenmesini önleyen sıra:
+
+1. **Migration'ı çalıştırın.** Supabase Dashboard → **SQL Editor** → **New query** → `supabase/migrations/0003_multiple_admins.sql` dosyasının tüm içeriğini yapıştırıp **Run**. Site bu adımdan etkilenmez.
+2. **Mevcut admin hash'ini alın.** Vercel → Project → Settings → Environment Variables → `ADMIN_USERNAME` ve `ADMIN_PASSWORD_HASH` değerlerini görüntüleyin.
+   - Değer gizli (Sensitive) olarak kaydedildiği için görüntülenemiyorsa: bilgisayarınızda `npm run hash-password` çalıştırıp **mevcut şifrenizi** yazın ve çıkan yeni hash'i kullanın. Giriş bilgileriniz aynı kalır.
+3. **Mevcut admini tabloya ekleyin.** SQL Editor'da, kullanıcı adını `ADMIN_USERNAME` değeriyle **birebir aynı** yazarak (büyük/küçük harf dahil):
+
+   ```sql
+   insert into admins (username, password_hash)
+   values ('MEVCUT_ADMIN_KULLANICI_ADI', 'scrypt:...:...')
+   returning id, username, is_active;
+   ```
+
+4. **Doğrulayın.** Bölüm 7'deki listeleme sorgusunu çalıştırın: hesap `is_active = true` olarak görünmeli.
+5. **Yeni sürümü yayınlayın.** PR'ı `main`'e merge edin; Vercel otomatik deploy eder.
+6. **Tekrar giriş yapın.** `/admin` adresinden aynı kullanıcı adı ve şifreyle giriş yapın. Eski admin oturumlarında admin kimliği bulunmadığı için bir kez yeniden giriş gerekir. Oyuncu oturumları etkilenmez.
+7. **Giriş olmazsa:** önce listeleme sorgusuyla kullanıcı adını ve durumu kontrol edin; gerekirse "Şifre değiştirme" adımıyla hash'i yenileyin. Sorun sürerse Vercel → Deployments → önceki deployment → **Instant Rollback** ile eski sürüme dönün. Ortam değişkenleri silinmediği sürece eski sürüm eskisi gibi çalışır.
+8. **İsteğe bağlı temizlik:** yeni sürümle girişi doğruladıktan **sonra** Vercel'deki `ADMIN_USERNAME` ve `ADMIN_PASSWORD_HASH` değişkenlerini silebilirsiniz. Uygulama bunları okumaz. Rollback ihtimali için bir süre bırakmanız da sorun değildir.
+9. İkinci admini Bölüm 7'deki "Admin ekleme" adımıyla ekleyin.
+
+## 7. Admin hesaplarını yönetme
+
+Admin hesapları `admins` tablosunda tutulur ve **Supabase SQL Editor**'dan yönetilir. Deploy gerekmez: değişiklik bir sonraki istekte geçerli olur. Bütün aktif adminlerin yetkileri aynıdır. Tablo yalnızca sunucudan okunabilir; tarayıcıdan (anon/authenticated) erişim kapalıdır.
+
+**Şifre hash'i üretme.** Şifre düz metin olarak saklanmaz, scrypt ile hash'lenir. Bilgisayarınızda proje klasöründe:
 
 ```bash
 npm run hash-password
 ```
 
-En az 12 karakterlik şifrenizi yazın. Çıktıdaki `ADMIN_PASSWORD_HASH=scrypt:...:...` değerini kopyalayın. Şifrenin kendisini hiçbir yere yazmayın.
+En az 12 karakterlik şifreyi yazın. Çıktıdaki `scrypt:...:...` değerini kopyalayıp aşağıdaki sorgulara yapıştırın. Şifrenin kendisini hiçbir yere yazmayın. Tablo, `scrypt:` biçiminde olmayan değerleri reddeder.
+
+Aşağıdaki sorgularda `admin2` yerine ilgili kullanıcı adını yazın. Her sorgu, etkilenen satırı gösterir. Sonuç boşsa kullanıcı adı yanlış yazılmıştır.
+
+**Admin ekleme:**
+
+```sql
+insert into admins (username, password_hash)
+values ('admin2', 'scrypt:...:...')
+returning id, username, is_active;
+```
+
+**Şifre değiştirme** (o adminin açık oturumları hemen geçersiz olur):
+
+```sql
+update admins set password_hash = 'scrypt:...:...'
+where username = 'admin2'
+returning id, username, is_active;
+```
+
+**Pasifleştirme** (giriş yapamaz, açık oturumu hemen geçersiz olur). Hesap ele geçirildiği için pasifleştiriliyorsa şifresini de değiştirin: aksi halde 12 saat dolmadan tekrar aktifleştirilirse o sırada açık olan oturum yeniden geçerli olur.
+
+```sql
+update admins set is_active = false
+where username = 'admin2'
+returning id, username, is_active;
+```
+
+**Tekrar aktifleştirme:**
+
+```sql
+update admins set is_active = true
+where username = 'admin2'
+returning id, username, is_active;
+```
+
+**Listeleme** (hash'ler gösterilmez):
+
+```sql
+select id, username, is_active, created_at from admins order by id;
+```
+
+Kullanıcı adları büyük/küçük harfe duyarlıdır. Hesap silmek yerine pasifleştirmeyi tercih edin. Bütün adminler pasif kalırsa veya şifre unutulursa SQL Editor'dan yukarıdaki sorgularla erişim geri kazanılır.
 
 ## 8. Environment variable'ları tanımlama
 
@@ -110,8 +178,6 @@ En az 12 karakterlik şifrenizi yazın. Çıktıdaki `ADMIN_PASSWORD_HASH=scrypt
 | --- | --- |
 | `SUPABASE_URL` | Supabase Project URL |
 | `SUPABASE_SERVICE_ROLE_KEY` | Supabase Secret key veya service_role anahtarı. **Yalnızca sunucuda kullanılır, `NEXT_PUBLIC_` ile başlatmayın.** |
-| `ADMIN_USERNAME` | Admin kullanıcı adı |
-| `ADMIN_PASSWORD_HASH` | Adım 7'de üretilen hash |
 | `SESSION_SECRET` | Oturum çerezlerini imzalamak için en az 32 karakterlik rastgele değer. Üretmek için: `openssl rand -base64 48` |
 
 Lokal ortamda bu değerler `.env.local` dosyasına yazılır. `.env*` dosyaları `.gitignore` kapsamındadır ve asla commit edilmez. Yalnızca `.env.example` repoda bulunur.
@@ -124,7 +190,7 @@ Lokal ortamda bu değerler `.env.local` dosyasına yazılır. `.env*` dosyaları
 
 ## 10. Vercel deployment işlemleri
 
-1. Import ekranında (veya sonradan Project → Settings → Environment Variables) adım 8'deki beş değişkeni **Production** ortamı için ekleyin.
+1. Import ekranında (veya sonradan Project → Settings → Environment Variables) adım 8'deki üç değişkeni **Production** ortamı için ekleyin.
 2. **Deploy** düğmesine basın.
 3. Size `https://<proje-adı>.vercel.app` adresi verilir. Özel domain gerekmez.
 4. Sonraki her `main` güncellemesi otomatik olarak yeniden yayınlanır. Ortam değişkenlerini değiştirirseniz **Deployments → Redeploy** yapın.
@@ -132,7 +198,7 @@ Lokal ortamda bu değerler `.env.local` dosyasına yazılır. `.env*` dosyaları
 ## 11. İlk admin girişini yapma
 
 1. `https://<proje-adı>.vercel.app/admin` adresine gidin.
-2. `ADMIN_USERNAME` değerini ve adım 7'de belirlediğiniz şifreyi girin.
+2. Bölüm 7'de `admins` tablosuna eklediğiniz kullanıcı adını ve şifreyi girin.
 3. Admin oturumu 12 saat geçerlidir. Aynı IP'den 15 dakikada 5'ten fazla deneme yapılırsa giriş geçici olarak engellenir.
 
 ## 12. İlk maçı oluşturma
@@ -168,6 +234,7 @@ Oyuncu girişi yalnızca **ad + soyad + telefon numarası** ile yapılır. SMS v
 
 - Oyuncu oturumu 30 gün geçerlidir; süre dolunca aynı bilgilerle tekrar giriş yapılır.
 - Oyuncu oturumu hiçbir şekilde admin yetkisine dönüşmez. Admin çerezi ayrıdır, ayrı rol ile imzalanır ve her admin işleminde sunucuda kontrol edilir.
+- Admin oturumu admin kimliğini ve şifre hash'inin parmak izini taşır. Her istekte hesabın hâlâ aktif olduğu ve şifresinin değişmediği veritabanından doğrulanır; pasifleştirme veya şifre değişikliği açık oturumları hemen geçersiz kılar.
 - Kayıtlı bir telefonla farklı ad soyad girilirse mevcut kayıt değişmez, giriş reddedilir.
 - Telefon numaraları hiçbir sayfada gösterilmez, istemciye gönderilmez ve loglanmaz. Admin panelinde de görünmez.
 - Giriş denemeleri IP başına sınırlanır (oyuncu: 10 dakikada 20, admin: 15 dakikada 5 ve saatte toplam 50). Sayaç veritabanında tutulduğu için serverless ortamda da çalışır. IP adresleri saklanmaz, yalnızca hash'leri tutulur.

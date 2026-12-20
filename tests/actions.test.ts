@@ -32,3 +32,17 @@ test('service role anahtarı istemciye açılmaz', () => {
   // İstemci bileşenleri veritabanı veya oturum modüllerini içe aktarmaz.
   assert.ok(!/@\/lib\/(db|session|crypto)/.test(files[2]));
 });
+
+test('admin girişi ve yetkisi yalnızca admins tablosundan doğrulanır (ortam değişkeni yedeği yok)', () => {
+  const session = readFileSync(new URL('../lib/session.ts', import.meta.url), 'utf8');
+  for (const src of [SOURCE, session]) assert.ok(!/ADMIN_(USERNAME|PASSWORD)/.test(src), 'eski ortam değişkeni girişi kaldırılmalı');
+  // Giriş: admins tablosu + checkAdminLogin (aktiflik ve şifre) + oturuma admin id'si ve hash parmak izi.
+  assert.match(SOURCE, /from\('admins'\)/);
+  assert.match(SOURCE, /if \(!checkAdminLogin\(row, str\(fd, 'password'\)\)\) return/);
+  assert.match(SOURCE, /setSession\('admin', row\.id, row\.password_hash\)/);
+  // getViewer().admin her istekte adminSessionValid ile veritabanından doğrulanır.
+  assert.match(session, /admin: await adminValid\(/);
+  assert.match(session, /from\('admins'\)[\s\S]*eq\('id', p\.id\)[\s\S]*return adminSessionValid\(p, row, secret\(\)\);/);
+  // Hız sınırı korunur.
+  assert.match(SOURCE, /rateLimit\(await clientKey\('admin'\), 5, 900\);\s*await rateLimit\('admin:all', 50, 3600\);/);
+});

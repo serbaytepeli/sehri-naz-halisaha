@@ -1,6 +1,17 @@
 import { cookies, headers } from 'next/headers';
 import { redirect } from 'next/navigation';
-import { hashKey, SESSION_MAX_AGE, signToken, verifyToken, type Role } from '@/lib/crypto';
+import { cache } from 'react';
+import {
+  adminFingerprint,
+  adminSessionValid,
+  hashKey,
+  SESSION_MAX_AGE,
+  signToken,
+  verifyToken,
+  type AdminRow,
+  type Role,
+} from '@/lib/crypto';
+import { db, must } from '@/lib/db';
 
 const COOKIE: Record<Role, string> = { player: 'oturum', admin: 'yonetici' };
 
@@ -10,9 +21,11 @@ function secret(): string {
   return s;
 }
 
-export async function setSession(role: Role, id?: number) {
+/** Admin oturumu için id ve şifre hash'i verilir; parmak izi şifre değişince oturumu geçersiz kılar. */
+export async function setSession(role: Role, id?: number, passwordHash?: string) {
   const exp = Date.now() + SESSION_MAX_AGE[role] * 1000;
-  (await cookies()).set(COOKIE[role], signToken({ r: role, id, exp }, secret()), {
+  const f = passwordHash ? adminFingerprint(passwordHash, secret()) : undefined;
+  (await cookies()).set(COOKIE[role], signToken({ r: role, id, f, exp }, secret()), {
     httpOnly: true,
     sameSite: 'lax',
     secure: process.env.NODE_ENV === 'production',
@@ -27,12 +40,25 @@ export async function clearSessions() {
   c.delete(COOKIE.admin);
 }
 
-export async function getViewer() {
+/** Admin oturumu her istekte veritabanından doğrulanır: hesap aktif ve şifre değişmemiş olmalı. */
+async function adminValid(token: string | undefined): Promise<boolean> {
+  const p = verifyToken(token, 'admin', secret());
+  if (!p || typeof p.id !== 'number') return false; // admin id'si olmayan eski oturumlar yeniden giriş ister
+  try {
+    const row = must<AdminRow | null>(
+      await db().from('admins').select('id, password_hash, is_active').eq('id', p.id).maybeSingle(),
+    );
+    return adminSessionValid(p, row, secret());
+  } catch {
+    return false; // doğrulanamazsa yetki verilmez
+  }
+}
+
+export const getViewer = cache(async () => {
   const c = await cookies();
   const player = verifyToken(c.get(COOKIE.player)?.value, 'player', secret());
-  const admin = verifyToken(c.get(COOKIE.admin)?.value, 'admin', secret());
-  return { playerId: player?.id ?? null, admin: admin !== null };
-}
+  return { playerId: player?.id ?? null, admin: await adminValid(c.get(COOKIE.admin)?.value) };
+});
 
 /** Oyuncu veya admin girişi yoksa giriş sayfasına yönlendirir. */
 export async function requireViewer() {
