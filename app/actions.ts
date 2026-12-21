@@ -5,14 +5,14 @@ import { redirect } from 'next/navigation';
 import { checkAdminLogin, type AdminRow } from '@/lib/crypto';
 import { db, errorMessage, must, UserError } from '@/lib/db';
 import { clearSessions, clientKey, getViewer, setSession } from '@/lib/session';
-import { fromLocalInput, normalizeName, normalizePhone, type Team } from '@/lib/utils';
+import { fromLocalInput, normalizeName, normalizePhone, parseFlag, parseIdList, parseNonNegInt, type Team } from '@/lib/utils';
 
 export type State = { error?: string; ok?: string } | null;
 
 const str = (fd: FormData, key: string) => String(fd.get(key) ?? '');
 const id = (fd: FormData) => {
-  const n = Number(fd.get('id'));
-  if (!Number.isSafeInteger(n) || n <= 0) throw new UserError('Geçersiz kayıt.');
+  const n = parseNonNegInt(fd.get('id'));
+  if (!n) throw new UserError('Geçersiz kayıt.'); // eksik, boş, 0 veya hatalı
   return n;
 };
 
@@ -82,24 +82,32 @@ function matchDate(fd: FormData): string {
   return d.toISOString();
 }
 
-/** Negatif olmayan tam sayı veya hata (form alanları için; kadro sürümü 0 olabilir). */
+/** Negatif olmayan tam sayı (kadro sürümü 0 olabilir); eksik, boş veya hatalı değer reddedilir. */
 function int(fd: FormData, key: string): number {
-  const n = Number(fd.get(key));
-  if (!Number.isSafeInteger(n) || n < 0) throw new UserError('Geçersiz kayıt.');
+  const n = parseNonNegInt(fd.get(key));
+  if (n === null) throw new UserError('Geçersiz kayıt. Sayfayı yenileyip tekrar deneyin.');
   return n;
 }
 
 export async function createMatch(_: State, fd: FormData) {
-  const copy = str(fd, 'copy') === '1';
+  const copy = fd.get('copy') === '1';
   return admin(copy ? 'Maç oluşturuldu, önceki maçın kadrosu kopyalandı.' : 'Maç oluşturuldu.', async () =>
     must(
       await db().rpc('create_match', {
         p_date: matchDate(fd),
         p_copy_from: copy ? int(fd, 'source') : null,
         p_source_version: copy ? int(fd, 'source_version') : null,
+        p_source_players: copy ? sourcePlayers(fd) : null,
       }),
     ),
   );
+}
+
+/** Önizlemede gösterilen, kopyalanacak oyuncuların id listesi; veritabanı aynı listeyi doğrular. */
+function sourcePlayers(fd: FormData): number[] {
+  const ids = parseIdList(fd.get('source_players'));
+  if (!ids) throw new UserError('Geçersiz kayıt. Sayfayı yenileyip tekrar deneyin.');
+  return ids;
 }
 
 export async function updateMatchDate(_: State, fd: FormData) {
@@ -156,7 +164,8 @@ export async function togglePlayer(_: State, fd: FormData) {
 export async function setAttendance(_: State, fd: FormData): Promise<State> {
   const { playerId } = await getViewer();
   if (!playerId) return { error: 'Bu işlem için oyuncu girişi gerekir.' };
-  const available = str(fd, 'available') === '1';
+  const available = parseFlag(fd.get('available'));
+  if (available === null) return { error: 'Geçersiz işlem. Sayfayı yenileyip tekrar deneyin.' };
   try {
     const team = must<Team>(await db().rpc('set_attendance', { p_match: id(fd), p_player: playerId, p_available: available }));
     if (!available) return { ok: 'Katılamayacağın bildirildi. Yönetici kadroyu yeniden düzenleyebilir.' };

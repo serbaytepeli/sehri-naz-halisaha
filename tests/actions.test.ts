@@ -67,3 +67,19 @@ test('kadro kaydı ve kopyalamalı maç oluşturma sürüm bilgisiyle yapılır'
   assert.match(SOURCE, /p_copy_from: copy \? int\(fd, 'source'\) : null/);
   assert.match(SOURCE, /p_source_version: copy \? int\(fd, 'source_version'\) : null/);
 });
+
+test('sürüm, id, katılım yönü ve oyuncu listesi katı doğrulanır (eksik değer 0/false olmaz)', () => {
+  const body = (name: string) => {
+    const start = SOURCE.indexOf(`function ${name}(`);
+    return SOURCE.slice(start, SOURCE.indexOf('\n}', start));
+  };
+  assert.match(body('int'), /parseNonNegInt\(fd\.get\(key\)\);\s*if \(n === null\) throw/);
+  assert.match(SOURCE, /const id = \(fd: FormData\) => \{\s*const n = parseNonNegInt\(fd\.get\('id'\)\);\s*if \(!n\) throw/);
+  assert.match(body('sourcePlayers'), /parseIdList\(fd\.get\('source_players'\)\);\s*if \(!ids\) throw/);
+  const attendance = body('setAttendance');
+  assert.match(attendance, /const available = parseFlag\(fd\.get\('available'\)\);\s*if \(available === null\) return \{ error:/);
+  assert.ok(attendance.indexOf('available === null') < attendance.indexOf("rpc('set_attendance'"));
+  // Eski gevşek dönüşümler kalmadı.
+  assert.ok(!/Number\(fd\.get\(/.test(SOURCE));
+  assert.ok(!/str\(fd, 'available'\)/.test(SOURCE));
+});

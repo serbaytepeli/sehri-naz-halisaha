@@ -46,10 +46,11 @@ export default async function AdminPage({ searchParams }: PageProps<'/admin'>) {
           <button className="btn">Maç Oluştur</button>
           {source && (
             // Kaynak değişince (ör. kayıt reddedildikten sonra) önizleme ve kutu yenilenir; formun mesajı korunur.
-            <label key={`${source.id}-${source.version}`} className="flex w-full cursor-pointer items-start gap-3 rounded-xl border border-gray-200 bg-surface p-3">
+            <label key={`${source.id}-${source.version}-${source.players.join()}`} className="flex w-full cursor-pointer items-start gap-3 rounded-xl border border-gray-200 bg-surface p-3">
               <input type="checkbox" name="copy" value="1" defaultChecked className="mt-1 size-5 shrink-0 accent-green-800" />
               <input type="hidden" name="source" value={source.id} />
               <input type="hidden" name="source_version" value={source.version} />
+              <input type="hidden" name="source_players" value={source.players.join(',')} />
               <span className="min-w-0 text-sm">
                 <span className="block font-semibold">Önceki maçın kadrosunu kopyala</span>
                 <span className="block text-gray-600">

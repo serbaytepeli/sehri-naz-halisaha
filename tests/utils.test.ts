@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { hashPassword, SESSION_MAX_AGE, signToken, verifyPassword, verifyToken } from '../lib/crypto.ts';
+import { parseFlag, parseIdList, parseNonNegInt } from '../lib/utils.ts';
 import { fromLocalInput, nextWednesday, normalizeName, normalizePhone, rankPlayers, resultBlockReason, rosterChanged, splitMatches, winRateText, type StatRow, type Status } from '../lib/utils.ts';
 
 test('farklı telefon formatları aynı numaraya normalize edilir', () => {
@@ -123,4 +124,24 @@ test('kadro karşılaştırması ve sonuç kilidi sırası', () => {
   assert.match(resultBlockReason({ cancelled: false, started: false }, {}, { 1: 'BLUE' })!, /başlamadan/);
   assert.match(resultBlockReason(open, {}, { 1: 'BLUE' })!, /Kaydedilmemiş/);
   assert.match(resultBlockReason(open, { 1: 'BLUE' }, { 1: 'BLUE' })!, /Mavi 1\/7, Turuncu 0\/7/);
+});
+
+test('form girdisi: eksik, boş veya hatalı sürüm/sayı değerleri 0\'a dönüşmez, reddedilir', () => {
+  assert.equal(parseNonNegInt('0'), 0);
+  assert.equal(parseNonNegInt('42'), 42);
+  for (const bad of [null, undefined, '', ' ', ' 1', '1 ', '01', '-1', '+1', '1.0', '1e3', '0x10', 'abc', '9007199254740993', '99999999999999999']) {
+    assert.equal(parseNonNegInt(bad), null, String(bad));
+  }
+});
+
+test('form girdisi: katılım yönü yalnızca "1" veya "0"; diğer değerler false sayılmaz, reddedilir', () => {
+  assert.equal(parseFlag('1'), true);
+  assert.equal(parseFlag('0'), false);
+  for (const bad of [null, undefined, '', 'true', 'false', 'on', '2', ' 1', 1, 0]) assert.equal(parseFlag(bad), null, String(bad));
+});
+
+test('form girdisi: kopyalanacak oyuncu listesi', () => {
+  assert.deepEqual(parseIdList(''), []);
+  assert.deepEqual(parseIdList('3,7,12'), [3, 7, 12]);
+  for (const bad of [null, undefined, ',', '1,', '1,,2', '0', '1,1', '1, 2', '-1', 'a,b']) assert.equal(parseIdList(bad), null, String(bad));
 });

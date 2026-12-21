@@ -26,10 +26,10 @@ export async function getMatch(id: number) {
  * Aynı seçim veritabanında (create_match) tekrar yapılır; id ve sürüm eşleşmezse kopyalama reddedilir.
  */
 export async function getCopySource(beforeIso: string) {
-  const source: { id: number; match_date: string; roster_version: number; match_players: { team: Team; players: { is_active: boolean } }[] } | null = must(
+  const source: { id: number; match_date: string; roster_version: number; match_players: { team: Team; player_id: number; players: { is_active: boolean } }[] } | null = must(
     await db()
       .from('matches')
-      .select('id, match_date, roster_version, match_players(team, players(is_active))')
+      .select('id, match_date, roster_version, match_players(team, player_id, players(is_active))')
       .eq('status', 'COMPLETED')
       .lt('match_date', beforeIso)
       .order('match_date', { ascending: false })
@@ -38,8 +38,10 @@ export async function getCopySource(beforeIso: string) {
   );
   if (!source) return null;
   const copied = source.match_players.filter((r) => r.team !== 'UNAVAILABLE' && r.players.is_active);
+  // Kopyalanacak oyuncular: oluşturma sırasında veritabanı bu listeyi yeniden hesaplayıp karşılaştırır.
+  const players = copied.map((r) => r.player_id).sort((a, b) => a - b);
   const count = (t: Team) => copied.filter((r) => r.team === t).length;
-  return { id: source.id, date: source.match_date, version: source.roster_version, blue: count('BLUE'), orange: count('ORANGE'), subs: count('SUBSTITUTE'), total: copied.length };
+  return { id: source.id, date: source.match_date, version: source.roster_version, players, blue: count('BLUE'), orange: count('ORANGE'), subs: count('SUBSTITUTE'), total: copied.length };
 }
 
 export const fullName = (p: { first_name: string; last_name: string }) => `${p.first_name} ${p.last_name}`;

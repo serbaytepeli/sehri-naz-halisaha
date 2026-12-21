@@ -126,7 +126,8 @@ Bu migration:
 - `match_players.team` alanına dördüncü değer olarak `UNAVAILABLE` (gelemeyecek) ekler. Mevcut `BLUE`, `ORANGE`, `SUBSTITUTE` değerleri ve kayıtlar değişmez.
 - `matches` tablosuna `roster_version` sütununu ekler (varsayılan `0`). Kadro veya katılım her değiştiğinde 1 artar. Admin, kadro ekranını açtığı sürümle kaydeder; arada bir oyuncu "gelemeyeceğim" dediyse veya başka bir admin kaydettiyse kayıt reddedilir ve güncel kadro gösterilir.
 - Üç yeni fonksiyon ekler: dört listeli ve sürüm kontrollü `save_roster` (7 parametre), `set_attendance` ve `create_match`. Yalnızca sunucu (`service_role`) çalıştırabilir.
-- Oyuncu, maç ve kadro verilerine, istatistiklere ve eski fonksiyonlara dokunmaz. Mevcut 5 parametreli `save_roster` yerinde kalır; bu sayede **şu an yayında olan sürüm migration'dan sonra da aynen çalışır**. Tekrar çalıştırılması güvenlidir.
+- Eski 5 parametreli `save_roster` aynı imzayla kalır, bu sayede **şu an yayında olan sürüm migration'dan sonra da aynen çalışır**. Yalnızca gelemeyecek bilgisini korumak için güncellenir: aynı maç satırı kilidini kullanır, `UNAVAILABLE` kayıtlarını silmez, kadro gerçekten değiştiyse `roster_version`'ı artırır ve gelemeyecek bir oyuncuyu takıma veya yedeğe almaya çalışan kaydı açık Türkçe hatayla reddeder.
+- Oyuncu, maç ve kadro verilerine ve istatistiklere dokunmaz. Tekrar çalıştırılması güvenlidir. (Bu PR'ın önceki taslağı uygulanmışsa eski 3 parametreli `create_match` kaldırılır.)
 
 Sıra:
 
@@ -136,7 +137,7 @@ Sıra:
    ```sql
    select
      (select count(*) from pg_proc where proname in ('set_attendance', 'create_match')) as yeni_fonksiyon,  -- 2
-     (select count(*) from pg_proc where proname = 'save_roster') as kadro_fonksiyonu,                     -- 2
+     (select count(*) from pg_proc where proname = 'save_roster') as kadro_fonksiyonu,                     -- 2 (eski + yeni)
      has_function_privilege('anon', 'set_attendance(bigint, bigint, boolean)', 'execute') as anon_erisimi, -- false
      (select count(*) from matches where roster_version <> 0) as degisen_mac;                              -- 0
    ```
@@ -145,7 +146,12 @@ Sıra:
 4. Bundan sonra PR'ı `main`'e merge edin; Vercel yeni sürümü yayınlar. Admin panelini bir kez yenileyin.
 5. Supabase yeni fonksiyonları birkaç saniye içinde API'ye ekler. Yeni sürümde "Could not find the function" hatası görülürse SQL Editor'da `notify pgrst, 'reload schema';` çalıştırın.
 
-Geri dönüş: sorun olursa Vercel → Deployments → önceki deployment → **Instant Rollback**. Migration'ın geri alınması gerekmez; eski sürüm yeni sütunu ve fonksiyonları kullanmaz. Not: eski sürüm gelemeyecek oyuncuları göstermez ve o sürümde kadro kaydedilirse gelemeyecek listesi silinir (oyuncular kadrodan çıkar).
+Geri dönüş: sorun olursa Vercel → Deployments → önceki deployment → **Instant Rollback**. Migration'ın geri alınması gerekmez. Geri dönülen sürümde:
+
+- Oyuncular katılım bildiremez ve gelemeyecek oyuncular sayfalarda ve admin panelinde listelenmez; ancak **kayıtları silinmez**. Takım ve yedek sayıları doğru görünür.
+- Admin kadroyu kaydedebilir; gelemeyecek oyuncular korunur ve kadro sürümü artar.
+- Ekran açıldıktan sonra bir oyuncu "gelemeyeceğim" dediyse ve eski ekranla kaydedilen kadro o oyuncuyu hâlâ takımda veya yedekte gösteriyorsa kayıt yapılmaz: "Bu kayıt, maça gelemeyeceğini bildiren bir oyuncuyu takıma veya yedeğe alıyor… Sayfayı yenileyip tekrar deneyin." Sayfa yenilenince kayıt yapılabilir.
+- Gelemeyecek bir oyuncuyu tekrar kadroya almak (bildirimi geçersiz kılmak) yalnızca yeni sürümden yapılabilir. Yeni sürüme dönüldüğünde bütün bilgiler yerindedir.
 
 ## 7. Admin hesaplarını yönetme
 
@@ -235,7 +241,7 @@ Lokal ortamda bu değerler `.env.local` dosyasına yazılır. `.env*` dosyaları
 1. Yönetim panelinde **Yeni Maç Oluştur** alanında sıradaki çarşamba 22.00 hazır gelir. **Maç Oluştur** düğmesine basın.
    - Daha önce tamamlanmış bir maç varsa **Önceki maçın kadrosunu kopyala** kutusu işaretli gelir. Altında kaynak maçın tarihi ve kopyalanacak Mavi, Turuncu, Yedek ve toplam oyuncu sayısı görünür. Kaynak, yeni maçtan önceki en son **tamamlanmış** maçtır; iptal edilen veya sonucu girilmemiş maçlar kullanılmaz.
    - Takım atamaları aynen kopyalanır. Gelemeyecekler, pasif oyuncular, sonuç ve maç durumu kopyalanmaz. Yeni maç "Planlandı" durumunda ve sonuçsuz oluşur; kaynak maç değişmez.
-   - Kutuyu kaldırırsanız maç boş kadroyla oluşur. Tarihi değiştirdiğinizde kaynak maç değişiyorsa veya önizlemeden sonra kaynak kadro düzeltildiyse maç oluşturulmaz ve uyarı çıkar; sayfa güncel önizlemeyle yenilenir.
+   - Kutuyu kaldırırsanız maç boş kadroyla oluşur. Tarihi değiştirdiğinizde kaynak maç değişiyorsa, önizlemeden sonra kaynak kadro düzeltildiyse veya kopyalanacak oyunculardan biri aktif/pasif yapıldıysa maç oluşturulmaz ve uyarı çıkar; sayfa güncel önizlemeyle yenilenir. Kopyalanan oyuncular her zaman önizlemedekilerle birebir aynıdır.
 2. **Maçlar** listesinden maçı seçin.
 3. **Takımlar ve Yedekler** bölümünde her oyuncu için Mavi, Turuncu, Yedek veya Gelemez seçin. Arama kutusunu kullanabilirsiniz. Sonra **Kadroyu Kaydet** düğmesine basın.
    - Dört bölüm vardır: **Mavi Takım (X/7)**, **Turuncu Takım (X/7)**, **Yedekler**, **Gelemeyecekler**. Takımdaki boş yerler sarı uyarıyla gösterilir.

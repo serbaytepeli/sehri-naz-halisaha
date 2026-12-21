@@ -39,8 +39,22 @@ async function setup(migrations = SQL) {
     ]);
   const attend = async (m: number, p: number, available: boolean) =>
     String((await one('select set_attendance($1, $2, $3) as team', [m, p, available])).team);
-  const create = async (date: string, copyFrom: number | null = null, sourceVersion: number | null = null) =>
-    Number((await one('select create_match($1, $2, $3) as id', [date, copyFrom, sourceVersion])).id);
+  /** Önizlemedeki kopyalanacak oyuncu listesi (lib/queries.ts getCopySource ile aynı kural). */
+  const preview = async (src: number) =>
+    (await pg.query<{ id: number }>(
+      "select mp.player_id::int as id from match_players mp join players p on p.id = mp.player_id where mp.match_id = $1 and mp.team <> 'UNAVAILABLE' and p.is_active order by 1",
+      [src],
+    )).rows.map((r) => r.id);
+  /** Maç oluşturma; kopyalamada oyuncu listesi verilmezse güncel önizleme kullanılır. */
+  const create = async (date: string, copyFrom: number | null = null, sourceVersion: number | null = null, sourcePlayers?: number[] | null) =>
+    Number(
+      (await one('select create_match($1, $2, $3, $4) as id', [
+        date, copyFrom, sourceVersion, sourcePlayers !== undefined ? sourcePlayers : copyFrom === null ? null : await preview(copyFrom),
+      ])).id,
+    );
+  /** Eski uygulama sürümünün kadro kaydı (5 parametreli save_roster). */
+  const legacySave = (m: number, blue: number[], orange: number[], subs: number[] = [], correction = false) =>
+    pg.query('select save_roster($1, $2, $3, $4, $5)', [m, blue, orange, subs, correction]);
   const team = async (m: number, p: number) => (await one('select team from match_players where match_id = $1 and player_id = $2', [m, p]))?.team ?? null;
   /** Maçın kadrosu: liste -> sıralı oyuncu id'leri. */
   const roster = async (m: number) => {
@@ -60,7 +74,7 @@ async function setup(migrations = SQL) {
     await pg.query('select set_result($1, $2)', [m, result]);
     return m;
   };
-  return { pg, one, players, days, match, version, save, attend, create, team, roster, count, stats, matchRow, completed };
+  return { pg, one, players, days, match, version, save, attend, create, preview, legacySave, team, roster, count, stats, matchRow, completed };
 }
 
 /* ---------------- Önceki maçın kadrosunu kopyalama ---------------- */
@@ -289,8 +303,10 @@ test('eşzamanlı katılım ve kadro işlemleri: maç satırı kilidiyle sıraya
   // Burada her iki işlemin de maç satırını FOR UPDATE ile kilitlediği ve sürümü artırdığı doğrulanır.
   const db = await setup();
   for (const fn of ['save_roster', 'set_attendance', 'create_match']) {
-    const src = String((await db.one("select string_agg(prosrc, '') as s from pg_proc where proname = $1 and pronargs <> 5", [fn])).s);
-    assert.match(src, /for (update|share)/, `${fn} kilit kullanmalı`);
+    const all = (await db.pg.query<{ s: string; n: number }>('select prosrc as s, pronargs::int as n from pg_proc where proname = $1', [fn])).rows;
+    assert.ok(all.length > 0);
+    // Eski (5 parametreli) save_roster dahil her sürüm maç satırını kilitler.
+    for (const { s, n } of all) assert.match(s, /for (update|share)/, `${fn}/${n} kilit kullanmalı`);
   }
   const ids = await db.players(16);
   const m = await db.match(db.days(3));
@@ -371,11 +387,19 @@ test('0004 migration: mevcut oyuncu, maç, kadro ve istatistikler değişmez; es
   // Kopyalanmış planlanmış kadro istatistikleri değiştirmez.
   await db.create(db.days(10), m, await db.version(m));
   assert.equal(await db.stats(), before.stats);
+  // Önceki uygulama sürümünün tüm akışı migration sonrası çalışır: giriş, maç oluşturma (doğrudan insert),
+  // kadro kaydı (5 parametre), sonuç ve liderlik tablosu.
+  await db.pg.query("select player_login('Yeni', 'Oyuncu', '5339999999')");
+  const old = await db.match(new Date(Date.now() - 3_600_000).toISOString());
+  await db.pg.query('select save_roster($1, $2, $3, $4, false)', [old, ids.slice(0, 7), ids.slice(7, 14), []]);
+  await db.pg.query("select set_result($1, 'BLUE')", [old]);
+  assert.deepEqual(await db.one('select played, wins from player_stats where id = $1', [ids[0]]), { played: 2, wins: 1 });
+  assert.equal(await db.version(old), 1);
 });
 
 test('yeni fonksiyonlar istemci rollerine kapalı, yalnızca sunucuya açık', async () => {
   const db = await setup();
-  const fns = ['save_roster(bigint, bigint[], bigint[], bigint[], bigint[], boolean, bigint)', 'set_attendance(bigint, bigint, boolean)', 'create_match(timestamptz, bigint, bigint)'];
+  const fns = ['save_roster(bigint, bigint[], bigint[], bigint[], bigint[], boolean, bigint)', 'set_attendance(bigint, bigint, boolean)', 'create_match(timestamptz, bigint, bigint, bigint[])', 'save_roster(bigint, bigint[], bigint[], bigint[], boolean)'];
   for (const fn of fns) {
     for (const role of ['anon', 'authenticated', 'public']) {
       const r = await db.one(`select has_function_privilege($1, $2, 'execute') as ok`, [role === 'public' ? 'anon' : role, fn]);
@@ -385,9 +409,105 @@ test('yeni fonksiyonlar istemci rollerine kapalı, yalnızca sunucuya açık', a
   }
   await db.pg.exec('set role anon');
   await assert.rejects(db.pg.query('select set_attendance(1, 1, false)'), /permission denied/);
-  await assert.rejects(db.pg.query('select create_match(now(), null, null)'), /permission denied/);
+  await assert.rejects(db.pg.query('select create_match(now(), null, null, null)'), /permission denied/);
   await assert.rejects(db.pg.query('select roster_version from matches'), /permission denied/);
   await db.pg.exec('reset role; set role authenticated');
   await assert.rejects(db.pg.query('select save_roster(1, null, null, null, null, false, 0)'), /permission denied/);
   await db.pg.exec('reset role');
+});
+
+/* ---------------- Eski sürüm (5 parametreli save_roster) ve geri dönüş güvenliği ---------------- */
+
+test('eski kadro kaydı gelemeyecekleri korur, kadro değişince sürümü artırır, değişmeyince artırmaz', async () => {
+  const db = await setup();
+  const ids = await db.players(16);
+  const m = await db.match(db.days(3));
+  await db.save(m, { blue: ids.slice(0, 7), orange: ids.slice(7, 14), subs: ids.slice(14) });
+  await db.attend(m, ids[0], false);
+  const stats = await db.stats();
+  const v = await db.version(m);
+  // Eski arayüz gelemeyecek oyuncuyu göstermez/göndermez: yedeği maviye alan kayıt.
+  await db.legacySave(m, [...ids.slice(1, 7), ids[14]], ids.slice(7, 14), [ids[15]]);
+  assert.equal(await db.team(m, ids[0]), 'UNAVAILABLE');
+  assert.equal(await db.team(m, ids[14]), 'BLUE');
+  assert.equal(await db.version(m), v + 1);
+  // Aynı kadroyu tekrar kaydetmek sürümü değiştirmez (açık ekranlar boşuna eskimez).
+  await db.legacySave(m, [...ids.slice(1, 7), ids[14]], ids.slice(7, 14), [ids[15]]);
+  assert.equal(await db.version(m), v + 1);
+  // Yeni sürümde eski sürümle açılmış ekran artık eskidir.
+  await assert.rejects(db.save(m, { blue: ids.slice(0, 7), orange: ids.slice(7, 14) }, { version: v }), STALE);
+  assert.equal(await db.stats(), stats);
+});
+
+test('eski kadro kaydı oyuncunun gelemeyecek bildirimini sessizce ezemez: açık Türkçe hatayla reddedilir', async () => {
+  const db = await setup();
+  const ids = await db.players(15);
+  const m = await db.match(db.days(3));
+  await db.save(m, { blue: ids.slice(0, 7), orange: ids.slice(7, 14) });
+  // Eski ekran açıldı (ids[0] mavide görünüyor), sonra oyuncu gelemeyeceğini bildirdi.
+  await db.attend(m, ids[0], false);
+  const v = await db.version(m);
+  const before = await db.roster(m);
+  for (const lists of [
+    [ids.slice(0, 7), ids.slice(7, 14), [ids[14]]], // mavide bırakma
+    [ids.slice(1, 7), ids.slice(7, 14), [ids[0]]], // yedeğe alma
+  ] as const) {
+    await assert.rejects(db.legacySave(m, [...lists[0]], [...lists[1]], [...lists[2]]), /gelemeyeceğini bildiren bir oyuncuyu takıma veya yedeğe alıyor/);
+  }
+  assert.deepEqual(await db.roster(m), before);
+  assert.equal(await db.version(m), v);
+});
+
+test('eski kadro kaydı: tamamlanmış maç düzeltmesinde gelemeyecekler korunur, istatistik almaz; diğer kurallar aynı', async () => {
+  const db = await setup();
+  const ids = await db.players(17);
+  const m = await db.completed(db.days(-3), { blue: ids.slice(0, 7), orange: ids.slice(7, 14), away: [ids[16]] }, 'BLUE');
+  await db.legacySave(m, ids.slice(0, 7), ids.slice(7, 14), [ids[14]], true);
+  assert.equal(await db.team(m, ids[16]), 'UNAVAILABLE');
+  assert.deepEqual(await db.one('select played, wins from player_stats where id = $1', [ids[16]]), { played: 0, wins: 0 });
+  assert.deepEqual(await db.one('select played, wins from player_stats where id = $1', [ids[0]]), { played: 1, wins: 1 });
+  await assert.rejects(db.legacySave(m, ids.slice(0, 7), ids.slice(7, 14)), /yalnızca düzeltme/);
+  await assert.rejects(db.legacySave(m, ids.slice(0, 6), ids.slice(7, 14), [], true), /7 oyuncu/);
+  await assert.rejects(db.legacySave(m, [...ids.slice(0, 7), ids[15]], ids.slice(7, 14), [], true), /en fazla 7/);
+  await assert.rejects(db.legacySave(m, ids.slice(0, 7), ids.slice(7, 14), [ids[0]], true), /yalnızca bir listede/);
+});
+
+/* ---------------- Kopyalama önizlemesi: uygun oyuncular değişirse ---------------- */
+
+test('kopyalama: önizlemeden sonra bir oyuncu pasif veya aktif yapılırsa (sürüm değişmeden) reddedilir', async () => {
+  const db = await setup();
+  const ids = await db.players(15);
+  const src = await db.completed(db.days(-7), { blue: ids.slice(0, 7), orange: ids.slice(7, 14), subs: [ids[14]] });
+  const v = await db.version(src);
+  const shown = await db.preview(src);
+  assert.equal(shown.length, 15);
+
+  await db.pg.query('update players set is_active = false where id = $1', [ids[3]]);
+  assert.equal(await db.version(src), v); // sürüm değişmez: bu yüzden oyuncu listesi de karşılaştırılır
+  await assert.rejects(db.create(db.days(1), src, v, shown), /Kopyalanacak oyuncu listesi değişti/);
+  assert.equal(Number((await db.one('select count(*)::int as c from matches')).c), 1);
+  // Yenilenen önizleme ile pasif oyuncu kopyalanmadan oluşur; kopyalanan liste önizlemeyle birebir aynıdır.
+  const fresh = await db.preview(src);
+  const m = await db.create(db.days(1), src, v, fresh);
+  assert.deepEqual(Object.values(await db.roster(m)).flat().sort((a, b) => a - b), fresh);
+  assert.equal(await db.team(m, ids[3]), null);
+
+  // Tersi: önizlemede pasif görünen oyuncu sonradan aktif yapılırsa da reddedilir.
+  await db.pg.query('update players set is_active = true where id = $1', [ids[3]]);
+  await assert.rejects(db.create(db.days(8), src, v, fresh), /Kopyalanacak oyuncu listesi değişti/);
+  // Liste eksik/boş gönderilirse de reddedilir.
+  await assert.rejects(db.create(db.days(8), src, v, null), /Kopyalanacak oyuncu listesi değişti/);
+  await assert.rejects(db.create(db.days(8), src, v, []), /Kopyalanacak oyuncu listesi değişti/);
+  // Sıra önemsizdir; aynı küme kabul edilir.
+  await db.create(db.days(8), src, v, [...(await db.preview(src))].reverse());
+});
+
+test('eksik veya hatalı girdiler veritabanında da reddedilir (sürüm, katılım yönü)', async () => {
+  const db = await setup();
+  const [a] = await db.players(1);
+  const m = await db.match(db.days(3));
+  await db.save(m, { blue: [a] });
+  await assert.rejects(db.pg.query('select set_attendance($1, $2, null)', [m, a]), /Geçersiz işlem/);
+  await assert.rejects(db.pg.query('select save_roster($1, $2, $3, $4, $5, $6, $7)', [m, [a], [], [], [], false, null]), STALE);
+  assert.equal(await db.team(m, a), 'BLUE');
 });
