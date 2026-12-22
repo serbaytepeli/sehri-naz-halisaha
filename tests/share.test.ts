@@ -9,6 +9,7 @@ import {
   attendanceMessage,
   attendanceShare,
   canShare,
+  isStaleRoster,
   matchUrl,
   missingMessage,
   plainName,
@@ -406,6 +407,33 @@ test('akış: iki admin; eski sürümle kayıt reddedilir; her kayıttan sonra m
   const c = await match(new Date(Date.now() + 5 * 86_400_000).toISOString());
   await pg.query("update matches set status = 'CANCELLED' where id = $1", [c]);
   assert.equal(rosterShare(await snapshot(c)), null);
+});
+
+test('eski kadro mesajı: yalnızca sayfadaki sürüm mesajınkinden yeniyse eski sayılır', () => {
+  assert.equal(isStaleRoster('11', '10'), false, 'sunucudan gelen daha yeni mesaj, sayfa eski sürümdeyken gizlenmez');
+  assert.equal(isStaleRoster('10', '10'), false);
+  assert.equal(isStaleRoster('10', '11'), true, 'sayfada daha yeni kadro varsa hazırlanan mesaj eskidir');
+  assert.equal(isStaleRoster('9', '10'), true);
+  assert.equal(isStaleRoster(undefined, '10'), false, 'hazır metin (katılım/sonuç) sürüm taşımaz');
+  assert.equal(isStaleRoster('10', undefined), false);
+});
+
+test('akış: iki admin; A eski sayfadayken B kaydeder, A kopyalar → yeni mesaj geçerli; A yeni sürümü görünce eski mesaj eskir', async () => {
+  const { ids, snapshot, version, save, match } = await setup();
+  const m = await match(new Date(Date.now() + 3 * 86_400_000).toISOString());
+  await save(m, ids.slice(0, 7), ids.slice(7, 14), [], await version(m)); // 7/7
+  const pageA = String(await version(m)); // 1. Admin A sayfayı açar (ör. sürüm 10)
+  await save(m, ids.slice(0, 6), ids.slice(7, 14), [ids[6]], await version(m)); // 2. Admin B kaydeder (sürüm 11): Mavi 6/7
+  const fetched = rosterShare(await snapshot(m))!; // 3-4. A yenilemeden kopyalar; sunucu en son kadroyu döner
+  assert.ok(Number(fetched.key) > Number(pageA), 'sunucu mesajı daha yeni sürümden');
+  assert.match(fetched.text, /\*MAVİ TAKIM \(6\/7\)\*[\s\S]*7\. ❌ BOŞ[\s\S]*Toplam 1 oyuncuya/, 'mesaj B\'nin kaydını yansıtır');
+  assert.equal(isStaleRoster(fetched.key, pageA), false, '5-6. sayfa hâlâ eski sürümde: yeni mesaj eski sayılmaz (önizleme, başarı, tekrar dene görünür)');
+  assert.equal(isStaleRoster(fetched.key, fetched.key), false, 'sayfa yenilenip aynı sürüme gelince de geçerli');
+  // Sonra kadro gerçekten tekrar değişir (sürüm 12) ve sayfa onu gösterir: hazırlanan mesaj artık eskidir.
+  await save(m, ids.slice(0, 7), ids.slice(7, 14), [], await version(m));
+  const pageNow = String(await version(m));
+  assert.equal(isStaleRoster(fetched.key, pageNow), true, 'gerçekten daha yeni kadro: eski mesaj gizlenir');
+  assert.match(rosterShare(await snapshot(m))!.text, /KADROLAR HAZIR!/, 'yeni kopyalama yine en son kadrodan');
 });
 
 test('akış: sonuç girişi ve düzeltmesi kayıtlı sonuçtan mesaj üretir; liderlik tablosu kuralları aynı kalır', async () => {

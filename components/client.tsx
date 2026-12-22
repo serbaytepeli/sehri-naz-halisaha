@@ -6,7 +6,7 @@ import { startTransition, useActionState, useState, type ReactNode } from 'react
 import type { State } from '@/app/actions';
 import { BallIcon, ResultText, SettingsIcon, TrophyIcon, UserIcon } from '@/components/ui';
 import { copyMessage } from '@/lib/clipboard';
-import { canShare, whatsappUrl } from '@/lib/share';
+import { canShare, isStaleRoster, whatsappUrl } from '@/lib/share';
 import { formatTime, resultBlockReason, rosterChanged, type Result, type Roster, type Team } from '@/lib/utils';
 
 type Action = (state: State, fd: FormData) => Promise<State>;
@@ -72,7 +72,7 @@ const TONE = { ok: 'text-green-700', warn: 'text-amber-800', error: 'text-red-60
 /**
  * WhatsApp paylaşımı: yalnızca kullanıcı tıklayınca WhatsApp açılır; grubu kullanıcı seçer. Gönderim garanti edilmez.
  * text: mesaj hazır (işlem yanıtından). load: mesaj tıklama anında sunucudan, en son kayıtlı veriden alınır.
- * currentKey: sayfadaki güncel kayıt (kadro sürümü); hazırlanan mesaj artık ona dayanmıyorsa tekrar kullanılmaz.
+ * currentKey: sayfadaki kadro sürümü; sayfada daha yeni bir kadro varsa hazırlanan mesaj tekrar kullanılmaz.
  * WhatsApp, kopyalama ve önizleme aynı hazırlanan metni kullanır.
  */
 function ShareBox({ label, text, load, currentKey }: { label: string; text?: string; load?: () => Promise<State>; currentKey?: string }) {
@@ -80,7 +80,7 @@ function ShareBox({ label, text, load, currentKey }: { label: string; text?: str
   const [note, setNote] = useState<Note | null>(null);
   const [copyFailed, setCopyFailed] = useState(false);
   const [busy, setBusy] = useState(false);
-  const stale = !!load && !!prepared?.key && currentKey !== undefined && prepared.key !== currentKey;
+  const stale = !!load && isStaleRoster(prepared?.key, currentKey);
 
   /** Mesaj kaynağı: hazır metin veya sunucudan en son kayıtlı veriyle üretilen mesaj (eski mesaj kullanılmaz). */
   const source = () =>

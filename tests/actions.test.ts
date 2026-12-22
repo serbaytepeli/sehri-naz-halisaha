@@ -138,7 +138,7 @@ test('WhatsApp paylaşımı: canlı alan adı sabit, otomatik açma yok, kopyala
   assert.match(copyFn, /if \(r\.status === 'prepare-failed'\) \{\s*setPrepared\(null\);/, 'sunucu hatası: eski mesaj tutulmaz');
   assert.ok(!/await/.test(copyFn.slice(0, copyFn.indexOf('copyMessage('))));
   // Kadro mesajı kayıt değiştiyse (currentKey) tekrar kullanılmaz.
-  assert.match(client, /const stale = !!load && !!prepared\?\.key && currentKey !== undefined && prepared\.key !== currentKey;/);
+  assert.match(client, /const stale = !!load && isStaleRoster\(prepared\?\.key, currentKey\);/);
   assert.match(client, /\{prepared && !stale && \(/);
   assert.match(client, /load=\{\(\) => shareRoster\(matchId\)\} currentKey=\{String\(version\)\}/);
   // Ağ hatası tarayıcının İngilizce mesajıyla değil, Türkçe ve pano hatasından ayrı gösterilir.

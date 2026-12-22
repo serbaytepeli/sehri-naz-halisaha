@@ -120,6 +120,13 @@ export type SavedMatch = { id: number; match_date: string; status: Status; resul
 export const canShare = (share: Share | undefined, currentKey: string | undefined) =>
   !!share && currentKey !== undefined && share.key === currentKey;
 
+/**
+ * Hazırlanan kadro mesajı eskidi mi? Yalnızca sayfadaki kadro sürümü mesajınkinden YENİYSE.
+ * Sunucudan yeni gelen mesaj, sayfa henüz eski sürümü gösterirken (ör. diğer admin kaydetti) eski sayılmaz.
+ */
+export const isStaleRoster = (preparedKey: string | undefined, currentKey: string | undefined) =>
+  preparedKey !== undefined && currentKey !== undefined && Number(currentKey) > Number(preparedKey);
+
 /** Oyuncu gelemeyeceğini bildirdi. before: bildirimden önceki listesi; zaten gelemeyecek idiyse yeni olay yoktur. */
 export function attendanceShare(m: SavedMatch, playerId: number, before: Team | null): Share | null {
   const me = m.match_players.find((r) => r.player_id === playerId);
