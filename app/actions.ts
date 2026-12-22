@@ -147,8 +147,6 @@ export async function saveRoster(_: State, fd: FormData) {
         p_version: int(fd, 'version'),
       }),
     );
-    // Kaydedilen kadro paylaşılabilir durumdaysa (planlanmış, başlamamış, 7/7) mesaj güncel kayıttan üretilir.
-    return withShare(await getMatch(id(fd)), rosterShare);
   });
 }
 
@@ -195,6 +193,21 @@ export async function setAttendance(_: State, fd: FormData): Promise<State> {
   } finally {
     revalidatePath('/', 'layout');
   }
+}
+
+/**
+ * Admin kadro paylaşımı: mesaj, düğmeye basıldığı anda veritabanındaki EN SON kayıtlı kadrodan üretilir
+ * (ör. arada bir oyuncu "gelemeyeceğim" dediyse güncel sayılar yazılır). Yalnızca okur; kadroyu değiştirmez.
+ */
+export async function shareRoster(matchId: number) {
+  return admin('', async () => {
+    if (!Number.isSafeInteger(matchId) || matchId <= 0) throw new UserError('Geçersiz kayıt.');
+    const m = await getMatch(matchId);
+    if (!m) throw new UserError('Maç bulunamadı.');
+    const share = rosterShare(m);
+    if (!share) throw new UserError('Yalnızca başlamamış, planlanmış maçın kadrosu paylaşılabilir.');
+    return { share };
+  });
 }
 
 function withShare<M>(m: M | null, build: (m: M) => Share | null): { share?: Share } {

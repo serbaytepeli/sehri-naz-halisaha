@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { adminLogin, createMatch, saveRoster, setMatchStatus, setResult, togglePlayer, updateMatchDate } from '@/app/actions';
+import { adminLogin, createMatch, saveRoster, setMatchStatus, setResult, shareRoster, togglePlayer, updateMatchDate } from '@/app/actions';
 import { Form, MatchTools } from '@/components/client';
 import { ResultText, StatusBadge } from '@/components/ui';
 import { db, must } from '@/lib/db';
@@ -190,6 +190,7 @@ function MatchEditor({ match, players }: { match: NonNullable<Awaited<ReturnType
         players={pool}
         initial={initial}
         saveRoster={saveRoster}
+        shareRoster={shareRoster}
         setResult={setResult}
       />
     </section>

@@ -69,6 +69,23 @@ export function rosterMessage(m: { id: number; date: string; blue: string[]; ora
   return parts.join('\n\n');
 }
 
+/**
+ * En az bir takım eksikse: kısa eksik oyuncu duyurusu (isim listesi yok).
+ * blue/orange: kayıtlı takım sayıları (yedek ve gelemeyecekler dahil değil).
+ */
+export function missingMessage(m: { id: number; date: string; blue: number; orange: number }): string {
+  const missing = (n: number) => Math.max(0, 7 - n);
+  const line = (n: number) => (missing(n) ? `${missing(n)} kişilik boş yer var.` : '✅ Kadro tamamlandı.');
+  // Türkçede sayıdan sonra isim tekil kalır: "1 oyuncuya", "3 oyuncuya".
+  const total = missing(m.blue) + missing(m.orange);
+  return [
+    `⚽ ${HEADER}\n📢 EKSİK OYUNCU DUYURUSU\n${when(m.date)}`,
+    `🔵 Mavi Takım: ${m.blue}/7\n${line(m.blue)}\n🟠 Turuncu Takım: ${m.orange}/7\n${line(m.orange)}`,
+    `⚠️ Toplam ${total} oyuncuya daha ihtiyacımız var.\nKatılmak isteyenler gruptan iletişime geçebilir.`,
+    `Güncel kadroları görüntüle:\n${matchUrl(m.id)}`,
+  ].join('\n\n');
+}
+
 /** Sonuç girildiğinde veya düzeltildiğinde. Skor yoktur; yalnızca kazanan veya beraberlik. */
 export function resultMessage(m: { id: number; date: string; result: Result }): string {
   const body =
@@ -105,11 +122,17 @@ export function attendanceShare(m: SavedMatch, playerId: number, before: Team | 
   return { key: String(m.roster_version), text };
 }
 
-/** Kadro duyurusu yalnızca planlanmış, başlamamış ve her iki takımı 7/7 olan maç için. Gelemeyecekler dahil edilmez. */
+/**
+ * Admin kadro paylaşımı: planlanmış ve başlamamış maçın kayıtlı kadrosu (boş kadro dahil).
+ * İki takım 7/7 ise "KADROLAR HAZIR!" (isimlerle), değilse kısa eksik oyuncu duyurusu. Gelemeyecekler hiç yazılmaz.
+ */
 export function rosterShare(m: SavedMatch, now = Date.now()): Share | null {
-  if (m.status !== 'SCHEDULED' || hasStarted(m.match_date, now) || teamCount(m, 'BLUE') !== 7 || teamCount(m, 'ORANGE') !== 7) return null;
-  const [blue, orange, subs] = (['BLUE', 'ORANGE', 'SUBSTITUTE'] as const).map((t) => teamNames(m.match_players, t));
-  return { key: String(m.roster_version), text: rosterMessage({ id: m.id, date: m.match_date, blue, orange, subs }) };
+  if (m.status !== 'SCHEDULED' || hasStarted(m.match_date, now)) return null;
+  const key = String(m.roster_version);
+  const [blue, orange] = [teamCount(m, 'BLUE'), teamCount(m, 'ORANGE')];
+  if (blue !== 7 || orange !== 7) return { key, text: missingMessage({ id: m.id, date: m.match_date, blue, orange }) };
+  const names = (t: Team) => teamNames(m.match_players, t);
+  return { key, text: rosterMessage({ id: m.id, date: m.match_date, blue: names('BLUE'), orange: names('ORANGE'), subs: names('SUBSTITUTE') }) };
 }
 
 /** Kayıtlı sonuç (tamamlanmış maç). İptal edilmiş veya sonucu olmayan maç için paylaşım yok. */

@@ -13,7 +13,7 @@ const PUBLIC = ['playerLogin', 'adminLogin', 'logout', 'setAttendance'];
 test('oyuncu admin işlemi yapamaz: tüm admin action\'ları sunucuda admin() kontrolünden geçer', () => {
   const actions = [...SOURCE.matchAll(/export async function (\w+)\(/g)].map((m) => m[1]);
   const adminActions = actions.filter((a) => !PUBLIC.includes(a));
-  assert.deepEqual(adminActions.sort(), ['createMatch', 'saveRoster', 'setMatchStatus', 'setResult', 'togglePlayer', 'updateMatchDate']);
+  assert.deepEqual(adminActions.sort(), ['createMatch', 'saveRoster', 'setMatchStatus', 'setResult', 'shareRoster', 'togglePlayer', 'updateMatchDate']);
   for (const name of adminActions) {
     const start = SOURCE.indexOf(`export async function ${name}(`);
     const end = SOURCE.indexOf('\nexport ', start + 1);
@@ -94,11 +94,14 @@ test('WhatsApp paylaşımı: mesaj yalnızca başarılı işlemden sonra, kayıt
     return SOURCE.slice(start, end === -1 ? undefined : end);
   };
   // Admin paylaşımları admin() içinde, veritabanı işlemi başarıyla döndükten sonra güncel kayıttan üretilir.
-  for (const [name, rpc, build] of [['saveRoster', 'save_roster', 'rosterShare'], ['setResult', 'set_result', 'resultShare']]) {
-    const b = body(name);
-    assert.ok(b.includes('return admin('));
-    assert.ok(b.indexOf(`must(await db().rpc('${rpc}'`) < b.indexOf(`withShare(await getMatch(id(fd)), ${build})`), name);
-  }
+  const result = body('setResult');
+  assert.ok(result.indexOf("must(await db().rpc('set_result'") < result.indexOf('withShare(await getMatch(id(fd)), resultShare)'));
+  // Kadro paylaşımı: yalnızca admin; tıklama anında en son kayıtlı kadrodan, salt okunur (yazma yok).
+  const roster = body('shareRoster');
+  assert.match(roster, /^export async function shareRoster\(matchId: number\) \{\s*return admin\(/);
+  assert.match(roster, /const m = await getMatch\(matchId\);[\s\S]*const share = rosterShare\(m\);[\s\S]*return \{ share \};/);
+  assert.ok(!/\.rpc\(|\.update\(|\.insert\(|\.delete\(|\.upsert\(/.test(roster), 'paylaşım veri değiştirmez');
+  assert.ok(!/share/i.test(body('saveRoster')), 'kadro kaydı paylaşım üretmez (mesaj tıklama anında üretilir)');
   // Oyuncu paylaşımı: yalnızca "gelemeyeceğim" yönünde, gerçek değişiklikte ve kendi kaydı için.
   const att = body('setAttendance');
   const share = att.indexOf('attendanceShare(');
@@ -107,7 +110,7 @@ test('WhatsApp paylaşımı: mesaj yalnızca başarılı işlemden sonra, kayıt
   assert.match(att, /if \(!before \|\| before\.team === 'UNAVAILABLE'\) return \{ ok \};/);
   assert.match(att, /attendanceShare\(m, playerId, before\.team\)/);
   // Paylaşım başka hiçbir action'da üretilmez; hata yanıtında share yok.
-  assert.equal([...SOURCE.matchAll(/withShare\(/g)].length, 3);
+  assert.equal([...SOURCE.matchAll(/withShare\(/g)].length, 2);
   assert.match(SOURCE, /catch \(e\) \{\s*return \{ error: errorMessage\(e\) \};/);
 });
 
@@ -119,12 +122,15 @@ test('WhatsApp paylaşımı: canlı alan adı sabit, otomatik açma yok, kopyala
   assert.match(share, /`https:\/\/wa\.me\/\?text=\$\{encodeURIComponent\(text\)\}`/);
   assert.equal([...share.matchAll(/encodeURIComponent/g)].length, 1, 'tek kodlama noktası');
   assert.ok(!/phone|password|hash|token|secret/i.test(share.replace(/\/\/.*$|\/\*[\s\S]*?\*\/|^\s*\*.*$/gm, '')));
-  // WhatsApp yalnızca kullanıcının tıkladığı bağlantıyla açılır.
-  assert.ok(!/window\.open|location\.(href|assign|replace)|\.click\(\)/.test(client));
-  assert.match(client, /href=\{whatsappUrl\(text\)\}\s*target="_blank"\s*rel="noopener noreferrer"/);
-  assert.match(client, /await navigator\.clipboard\.writeText\(text\);[\s\S]*?catch \{\s*setCopied\(false\);/);
+  // WhatsApp yalnızca kullanıcının tıklamasıyla açılır: bağlantı veya tıklama işleyicisinde açılan sekme (tek yer).
+  assert.equal([...client.matchAll(/window\.open\(/g)].length, 1);
+  assert.match(client, /onClick=\{\(\) => \{\s*\/\/[^\n]*\n\s*const tab = window\.open\('', '_blank'\);\s*if \(tab\) tab\.opener = null;/);
+  assert.ok(!/useEffect|\.click\(\)|window\.location|location\.(assign|replace)/.test(client));
+  assert.match(client, /href=\{whatsappUrl\(text!\)\}\s*target="_blank"\s*rel="noopener noreferrer"/);
+  assert.match(client, /await navigator\.clipboard\.writeText\(msg\);[\s\S]*?catch \{\s*setNote\(\{ ok: false, msg: 'Mesaj kopyalanamadı/);
   assert.match(client, /WhatsApp açıldığında halısaha grubunu seçerek mesajı gönderebilirsin\./);
-  // Admin kadro paylaşımı kaydedilmemiş değişiklikte, iptal/başlamış/tamamlanmış maçta gösterilmez.
-  assert.match(client, /shareKey=\{dirty \|\| completed \|\| cancelled \|\| started \? undefined : String\(version\)\}/);
+  // Admin kadro paylaşımı kaydedilmemiş değişiklikte, başarısız kayıttan sonra, iptal/başlamış/tamamlanmış maçta gösterilmez.
+  assert.match(client, /\{!dirty && !saveFailed && !completed && !cancelled && !started && \(\s*<ShareBox label="Kadroları WhatsApp'ta Paylaş" load=\{\(\) => shareRoster\(matchId\)\} \/>/);
+  assert.match(client, /const r = await saveRoster\(state, fd\);\s*setSaveFailed\(!!r\?\.error\);/);
   assert.match(client, /canShare\(state\.share, shareKey\)/);
 });

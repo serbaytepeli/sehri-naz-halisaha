@@ -10,6 +10,7 @@ import {
   attendanceShare,
   canShare,
   matchUrl,
+  missingMessage,
   plainName,
   resultMessage,
   resultShare,
@@ -145,19 +146,71 @@ const full = (extra: RosterRow[] = []): RosterRow[] => [
 const FUTURE = '2999-01-06T19:00:00Z';
 const snap = (o: Partial<SavedMatch> = {}): SavedMatch => ({ id: 9, match_date: FUTURE, status: 'SCHEDULED', result: null, roster_version: 4, match_players: full(), ...o });
 
-test('kadro paylaşımı: yalnızca planlanmış, başlamamış ve 7/7 maçta; 6/7, iptal, başlamış veya tamamlanmışta yok', () => {
+test('eksik kadro duyurusu: örnek biçim (5/7 ve 6/7 → toplam 3), isim listesi yok', () => {
+  assert.equal(
+    missingMessage({ id: 1, date: DATE, blue: 5, orange: 6 }),
+    [
+      '⚽ ŞEHRİ NAZ HALISAHA GRUBU',
+      '📢 EKSİK OYUNCU DUYURUSU',
+      '📅 23 Aralık Çarşamba',
+      '🕙 22.00',
+      '',
+      '🔵 Mavi Takım: 5/7',
+      '2 kişilik boş yer var.',
+      '🟠 Turuncu Takım: 6/7',
+      '1 kişilik boş yer var.',
+      '',
+      '⚠️ Toplam 3 oyuncuya daha ihtiyacımız var.',
+      'Katılmak isteyenler gruptan iletişime geçebilir.',
+      '',
+      'Güncel kadroları görüntüle:',
+      'https://sehri-naz-halisaha.vercel.app/mac/1',
+    ].join('\n'),
+  );
+});
+
+test('eksik kadro duyurusu: sayılar ve tamamlanan takım (7/6 → 1, 4/4 → 6, 0/0 → 14)', () => {
+  const t = (blue: number, orange: number) => missingMessage({ id: 1, date: DATE, blue, orange });
+  assert.match(t(7, 6), /🔵 Mavi Takım: 7\/7\n✅ Kadro tamamlandı\.\n🟠 Turuncu Takım: 6\/7\n1 kişilik boş yer var\.\n\n⚠️ Toplam 1 oyuncuya daha ihtiyacımız var\./);
+  assert.match(t(6, 7), /Mavi Takım: 6\/7\n1 kişilik boş yer var\.\n🟠 Turuncu Takım: 7\/7\n✅ Kadro tamamlandı\./);
+  assert.match(t(4, 4), /3 kişilik boş yer var\.\n🟠 Turuncu Takım: 4\/7\n3 kişilik boş yer var\.\n\n⚠️ Toplam 6 oyuncuya/);
+  assert.match(t(0, 0), /Mavi Takım: 0\/7\n7 kişilik boş yer var\.[\s\S]*Turuncu Takım: 0\/7\n7 kişilik boş yer var\.\n\n⚠️ Toplam 14 oyuncuya daha ihtiyacımız var\./);
+  // Türkçede sayıdan sonra isim tekil kalır ("1 kişilik", "3 oyuncuya"); "kişiler/oyunculara" kullanılmaz.
+  assert.ok(!/kişiler|oyunculara/.test(t(1, 2) + t(7, 6)));
+});
+
+test('kadro paylaşımı: 7/7 → KADROLAR HAZIR; eksik → eksik duyurusu; boş kadro da paylaşılır', () => {
   const ok = rosterShare(snap({ match_players: full([row(20, 'SUBSTITUTE', 'Yedek', 'Biri'), row(21, 'UNAVAILABLE', 'Gelemez', 'Kişi')]) }));
   assert.ok(ok);
   assert.equal(ok.key, '4');
-  assert.match(ok.text, /👥 YEDEKLER\n- Yedek Biri\n/);
+  assert.match(ok.text, /KADROLAR HAZIR![\s\S]*👥 YEDEKLER\n- Yedek Biri\n/);
   assert.ok(!ok.text.includes('Gelemez'), 'gelemeyecekler mesaja girmez');
-  assert.equal(rosterShare(snap({ match_players: full().slice(1) })), null, '6/7');
-  assert.equal(rosterShare(snap({ match_players: full().filter((r) => r.player_id !== 14) })), null, 'turuncu 6/7');
-  assert.equal(rosterShare(snap({ status: 'CANCELLED' })), null);
-  assert.equal(rosterShare(snap({ status: 'COMPLETED', result: 'BLUE' })), null);
-  assert.equal(rosterShare(snap({ match_date: '2026-12-23T19:00:00Z' }), Date.parse('2026-12-23T19:00:00Z')), null, 'başlama anında');
-  assert.ok(rosterShare(snap({ match_date: '2026-12-23T19:00:00Z' }), Date.parse('2026-12-23T18:59:00Z')));
   assert.ok(!rosterShare(snap({ match_players: full([row(20, 'UNAVAILABLE')]) }))!.text.includes('YEDEKLER'), 'yedek yoksa bölüm yok');
+  const blue5orange6 = full().filter((r) => ![1, 2, 8].includes(r.player_id));
+  const missing = rosterShare(snap({ match_players: blue5orange6 }))!;
+  assert.match(missing.text, /EKSİK OYUNCU DUYURUSU[\s\S]*Mavi Takım: 5\/7[\s\S]*Turuncu Takım: 6\/7[\s\S]*Toplam 3 oyuncuya/);
+  assert.ok(!/Oyuncu No|KADROLAR HAZIR/.test(missing.text), 'eksik duyurusu isim listelemez');
+  assert.match(rosterShare(snap({ match_players: full().filter((r) => r.player_id !== 14) }))!.text, /✅ Kadro tamamlandı\.\n🟠 Turuncu Takım: 6\/7\n1 kişilik[\s\S]*Toplam 1 oyuncuya/);
+  assert.match(rosterShare(snap({ match_players: full().filter((r) => ![1, 2, 3, 8, 9, 10].includes(r.player_id)) }))!.text, /Toplam 6 oyuncuya/);
+  assert.match(rosterShare(snap({ match_players: [] }))!.text, /Mavi Takım: 0\/7[\s\S]*Turuncu Takım: 0\/7[\s\S]*Toplam 14 oyuncuya/, 'boş kadro');
+});
+
+test('kadro paylaşımı: yedekler ve gelemeyecekler takım kapasitesine sayılmaz; yedek otomatik takıma alınmaz', () => {
+  const extra = Array.from({ length: 5 }, (_, i) => row(30 + i, 'SUBSTITUTE'));
+  const away = Array.from({ length: 5 }, (_, i) => row(40 + i, 'UNAVAILABLE'));
+  const players = [...full().filter((r) => ![1, 2, 8].includes(r.player_id)), ...extra, ...away];
+  const text = rosterShare(snap({ match_players: players }))!.text;
+  assert.match(text, /Mavi Takım: 5\/7\n2 kişilik[\s\S]*Turuncu Takım: 6\/7\n1 kişilik[\s\S]*Toplam 3 oyuncuya/);
+  assert.match(rosterShare(snap({ match_players: [...extra, ...away] }))!.text, /Toplam 14 oyuncuya/);
+});
+
+test('kadro paylaşımı: iptal, başlamış ve tamamlanmış maçta yok', () => {
+  for (const players of [full(), []]) {
+    assert.equal(rosterShare(snap({ status: 'CANCELLED', match_players: players })), null);
+    assert.equal(rosterShare(snap({ status: 'COMPLETED', result: 'BLUE', match_players: players })), null);
+    assert.equal(rosterShare(snap({ match_date: '2026-12-23T19:00:00Z', match_players: players }), Date.parse('2026-12-23T19:00:00Z')), null, 'başlama anında');
+  }
+  assert.ok(rosterShare(snap({ match_date: '2026-12-23T19:00:00Z' }), Date.parse('2026-12-23T18:59:00Z')));
 });
 
 test('katılım paylaşımı: yalnızca gerçek değişiklikte; tekrar bildirim, kadroda olmama ve araya giren değişiklikte yok', () => {
@@ -187,11 +240,11 @@ test('sonuç paylaşımı: kayıtlı sonuçtan; düzeltme yeni mesaj üretir; ip
   assert.equal(resultShare(snap({ status: 'SCHEDULED' })), null);
 });
 
-test('eski mesaj gösterilmez: sayfadaki güncel kayıt farklıysa veya kaydedilmemiş değişiklik varsa canShare false', () => {
+test('eski katılım/sonuç mesajı gösterilmez: sayfadaki güncel kayıt farklıysa canShare false', () => {
   const s = { key: '4', text: 'x' };
   assert.equal(canShare(s, '4'), true);
-  assert.equal(canShare(s, '5'), false, 'başka admin kadroyu değiştirdi');
-  assert.equal(canShare(s, undefined), false, 'kaydedilmemiş değişiklik / iptal / başlamış');
+  assert.equal(canShare(s, '5'), false, 'kayıt bu arada değişti');
+  assert.equal(canShare(s, undefined), false, 'paylaşım bu formda kapalı (ör. tekrar katılım)');
   assert.equal(canShare(undefined, '4'), false, 'başarısız işlem: paylaşım yok');
 });
 
@@ -244,41 +297,48 @@ async function setup() {
   return { pg, one, ids, snapshot, version, save, declare, match };
 }
 
-test('akış: 7/7 kayıt paylaşılır, oyuncu ayrılınca 6/7 olur ve kadro paylaşımı geçersizleşir; tekrar bildirim yeni olay üretmez', async () => {
+test('akış: kadro mesajı her zaman en son kayıtlı kadrodan; araya giren katılım bildirimi mesajı günceller', async () => {
   const { ids, snapshot, version, save, declare, match } = await setup();
   const m = await match(new Date(Date.now() + 3 * 86_400_000).toISOString());
+  assert.match(rosterShare(await snapshot(m))!.text, /Toplam 14 oyuncuya/, 'yeni maçın boş kadrosu');
   await save(m, ids.slice(0, 7), ids.slice(7, 14), ids.slice(14), await version(m));
-  const roster = rosterShare(await snapshot(m));
-  assert.ok(roster);
-  assert.equal(canShare(roster, String(await version(m))), true);
-  assert.match(roster.text, /👥 YEDEKLER\n- Oyuncu Ad14\n- Oyuncu Ad15/);
+  const roster = rosterShare(await snapshot(m))!;
+  assert.match(roster.text, /KADROLAR HAZIR![\s\S]*👥 YEDEKLER\n- Oyuncu Ad14\n- Oyuncu Ad15/);
 
+  // Admin paylaşmadan önce bir oyuncu gelemeyeceğini bildirir: mesaj güncel kadrodan yeniden üretilir.
   const att = await declare(m, ids[2]);
   assert.ok(att);
   assert.match(att.text, /👤 Oyuncu Ad2, bu maça katılamayacağını bildirdi\.[\s\S]*Mavi Takım: 6\/7\n🟠 Turuncu Takım: 7\/7\nMavi takımda 1 kişilik boş yer var\./);
-  assert.equal(canShare(roster, String(await version(m))), false, 'kadro değişti: eski kadro mesajı gösterilmez');
-  assert.equal(rosterShare(await snapshot(m)), null, '6/7 kadro paylaşılmaz');
+  const now = rosterShare(await snapshot(m))!;
+  assert.match(now.text, /EKSİK OYUNCU DUYURUSU[\s\S]*Mavi Takım: 6\/7\n1 kişilik boş yer var\.\n🟠 Turuncu Takım: 7\/7\n✅ Kadro tamamlandı\.[\s\S]*Toplam 1 oyuncuya/);
+  assert.notEqual(now.key, roster.key);
+  assert.ok(!now.text.includes('Ad2'), 'gelemeyecek oyuncu yazılmaz');
   assert.equal(await declare(m, ids[2]), null, 'tekrar bildirim: yeni paylaşım yok');
 
+  // Yedeğin ayrılması takım kapasitesini değiştirmez; yedek otomatik takıma alınmaz.
   const sub = await declare(m, ids[14]);
   assert.ok(sub && !/boş yer/.test(sub.text) && /Mavi Takım: 6\/7/.test(sub.text));
+  assert.match(rosterShare(await snapshot(m))!.text, /Mavi Takım: 6\/7[\s\S]*Toplam 1 oyuncuya/);
+  assert.equal((await snapshot(m)).match_players.find((r) => r.player_id === ids[15])?.team, 'SUBSTITUTE');
 });
 
-test('akış: iki admin; eski sürümle kayıt reddedilir ve paylaşım üretilmez; güncel kayıt yeni mesaj üretir', async () => {
+test('akış: iki admin; eski sürümle kayıt reddedilir; her kayıttan sonra mesaj en son kadroyu yansıtır', async () => {
   const { pg, ids, snapshot, version, save, match } = await setup();
   const m = await match(new Date(Date.now() + 3 * 86_400_000).toISOString());
   const v0 = await version(m);
-  await save(m, ids.slice(0, 7), ids.slice(7, 14), [], v0); // admin A
-  const a = rosterShare(await snapshot(m))!;
-  await save(m, ids.slice(0, 7), [...ids.slice(8, 14), ids[15]], [ids[7]], await version(m)); // admin B
-  assert.equal(canShare(a, String(await version(m))), false, "A'nın mesajı artık gösterilmez");
+  await save(m, ids.slice(0, 5), ids.slice(7, 13), [], v0); // admin A: 5/7 ve 6/7
+  assert.match(rosterShare(await snapshot(m))!.text, /Toplam 3 oyuncuya/);
+  await save(m, ids.slice(0, 7), [...ids.slice(8, 14), ids[15]], [ids[7]], await version(m)); // admin B: 7/7
   const b = rosterShare(await snapshot(m))!;
-  assert.match(b.text, /- Oyuncu Ad7/);
+  assert.match(b.text, /KADROLAR HAZIR![\s\S]*- Oyuncu Ad7/);
   await assert.rejects(save(m, ids.slice(0, 7), ids.slice(7, 14), [], v0), /başka bir kullanıcı tarafından güncellendi/);
-  assert.equal(canShare(b, String(await version(m))), true);
-  // Başlamış maç: kadro paylaşılmaz.
+  assert.equal(rosterShare(await snapshot(m))!.text, b.text, 'başarısız kayıt kadroyu ve mesajı değiştirmez');
+  // Başlamış, iptal edilmiş maç: kadro paylaşılmaz.
   await pg.query("update matches set match_date = now() - interval '1 hour' where id = $1", [m]);
   assert.equal(rosterShare(await snapshot(m)), null);
+  const c = await match(new Date(Date.now() + 5 * 86_400_000).toISOString());
+  await pg.query("update matches set status = 'CANCELLED' where id = $1", [c]);
+  assert.equal(rosterShare(await snapshot(c)), null);
 });
 
 test('akış: sonuç girişi ve düzeltmesi kayıtlı sonuçtan mesaj üretir; liderlik tablosu kuralları aynı kalır', async () => {
