@@ -2,11 +2,11 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { startTransition, useActionState, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { startTransition, useActionState, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { State } from '@/app/actions';
 import { BallIcon, ResultText, SettingsIcon, TrophyIcon, UserIcon } from '@/components/ui';
 import { canShareNatively, copyMessage, shareNatively } from '@/lib/clipboard';
-import { canShare, isMobileDevice, isStaleRoster, whatsappAppUrl, whatsappUrl } from '@/lib/share';
+import { canShare, isMobileDevice, isRosterExpired, isStaleRoster, ROSTER_TTL_MS, whatsappAppUrl, whatsappUrl } from '@/lib/share';
 import { formatTime, resultBlockReason, rosterChanged, type Result, type Roster, type Team } from '@/lib/utils';
 
 type Action = (state: State, fd: FormData) => Promise<State>;
@@ -71,6 +71,8 @@ type Note = { tone: 'ok' | 'warn' | 'error'; msg: string };
 /** Tarayıcı bilgisi: sunucuda ve ilk çizimde false (hidrasyon uyumsuzluğu olmaz), tarayıcıda gerçek değer. */
 const noSubscribe = () => () => {};
 const useBrowser = (read: () => boolean) => useSyncExternalStore(noSubscribe, read, () => false);
+/** Saat yalnızca tıklama anında okunur (çizim sırasında değil). */
+const expiredSince = (ts: number | undefined) => isRosterExpired(ts, Date.now());
 const TONE = { ok: 'text-green-700', warn: 'text-amber-800', error: 'text-red-600' };
 
 /**
@@ -80,11 +82,8 @@ const TONE = { ok: 'text-green-700', warn: 'text-amber-800', error: 'text-red-60
  * WhatsApp, kopyalama ve önizleme aynı hazırlanan metni kullanır.
  */
 function ShareBox({ label, text, load, currentKey }: { label: string; text?: string; load?: () => Promise<State>; currentKey?: string }) {
-  const [prepared, setPrepared] = useState<{
-    text: string;
-    key?: string;
-    at?: string;
-  } | null>(text ? { text } : null);
+  // ts: kadro mesajının hazırlandığı an (yalnızca sunucudan hazırlanan kadro mesajında; hazır mesajlar süresiz).
+  const [prepared, setPrepared] = useState<{ text: string; key?: string; at?: string; ts?: number } | null>(text ? { text } : null);
   const [note, setNote] = useState<Note | null>(null);
   const [copyFailed, setCopyFailed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -107,7 +106,36 @@ function ShareBox({ label, text, load, currentKey }: { label: string; text?: str
           },
         )
       : Promise.resolve({ text: text!, key: undefined });
-  const keep = (share: { text: string; key?: string }) => setPrepared({ ...share, at: load ? formatTime(new Date()) : undefined });
+  const keep = (share: { text: string; key?: string }) =>
+    setPrepared({ ...share, ...(load && { at: formatTime(new Date()), ts: Date.now() }) });
+
+  /** Süresi dolan kadro mesajı bırakılır: "Kadroları WhatsApp'ta Paylaş" geri gelir, sonraki dokunuş güncel kadroyu alır. */
+  const expire = () => {
+    setPrepared(null);
+    setCopyFailed(false);
+    setNote({ tone: 'warn', msg: 'Hazırlanan kadro mesajı artık güncel olmayabilir. Güncel kadro için tekrar "Kadroları WhatsApp\'ta Paylaş"a dokun.' });
+  };
+  /** Dokunma anında kontrol (telefonlar arka planda zamanlayıcıyı durdurabilir). Süresi dolduysa işlem yapılmaz. */
+  const expiredNow = () => expiredSince(prepared?.ts);
+
+  // Kadro mesajı: 60 sn sonra veya uygulamaya arka plandan dönünce geçersiz. Süren işlem (hazırlama, kopyalama,
+  // paylaşım menüsü) bölünmez; bitince kontrol edilir. Bu etki yalnızca mesajı bırakır, hiçbir şey açmaz.
+  const ts = prepared?.ts;
+  useEffect(() => {
+    if (ts === undefined) return;
+    const old = () => setPrepared((p) => (p && p.ts === ts ? { ...p, ts: 0 } : p)); // arka plandan dönüş: süresi dolmuş say
+    const onShow = (e: Event) => {
+      if (document.visibilityState === 'visible' || (e as PageTransitionEvent).persisted) old();
+    };
+    document.addEventListener('visibilitychange', onShow);
+    window.addEventListener('pageshow', onShow);
+    const timer = busy ? undefined : setTimeout(expire, Math.max(0, ts + ROSTER_TTL_MS - Date.now()));
+    return () => {
+      document.removeEventListener('visibilitychange', onShow);
+      window.removeEventListener('pageshow', onShow);
+      clearTimeout(timer);
+    };
+  }, [ts, busy]);
   const failed = (e: Error) => {
     setPrepared(null);
     setNote({ tone: 'error', msg: `Mesaj hazırlanamadı: ${e.message}` });
@@ -209,7 +237,18 @@ function ShareBox({ label, text, load, currentKey }: { label: string; text?: str
 
   const appLink = (msg: string, children: ReactNode) => (
     // Kullanıcının dokunduğu düz bağlantı: yeni sekme açılmaz, uygulama doğrudan açılır. Hazırlanırken tıklanamaz.
-    <a href={whatsappAppUrl(msg)} aria-disabled={busy} className={`${SHARE_LINK} ${busy ? 'pointer-events-none opacity-60' : ''}`}>
+    // Kadro mesajının süresi dolduysa dokunma iptal edilir ve düğme geri gelir (eski kadro gönderilmez).
+    <a
+      href={whatsappAppUrl(msg)}
+      aria-disabled={busy}
+      className={`${SHARE_LINK} ${busy ? 'pointer-events-none opacity-60' : ''}`}
+      onClick={(e) => {
+        if (expiredNow()) {
+          e.preventDefault();
+          expire();
+        }
+      }}
+    >
       {children}
     </a>
   );
@@ -240,7 +279,7 @@ function ShareBox({ label, text, load, currentKey }: { label: string; text?: str
         </button>
       </div>
       {mobile && native && ready && (
-        <button type="button" disabled={busy} className="btn-light w-full text-sm" onClick={() => shareOther(ready)}>
+        <button type="button" disabled={busy} className="btn-light w-full text-sm" onClick={() => (expiredNow() ? expire() : shareOther(ready))}>
           Diğer Uygulamalarla Paylaş
         </button>
       )}
@@ -267,7 +306,7 @@ function ShareBox({ label, text, load, currentKey }: { label: string; text?: str
             className="mt-2 w-full resize-y rounded-lg border border-gray-200 bg-white p-2 font-sans text-xs"
           />
           {copyFailed && (
-            <button type="button" disabled={busy} className="btn-light mt-2 w-full text-sm" onClick={() => copy(prepared.text, true)}>
+            <button type="button" disabled={busy} className="btn-light mt-2 w-full text-sm" onClick={() => (expiredNow() ? expire() : copy(prepared.text, true))}>
               Hazırlanan Mesajı Kopyala
             </button>
           )}

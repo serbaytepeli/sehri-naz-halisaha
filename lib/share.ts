@@ -138,6 +138,12 @@ export const canShare = (share: Share | undefined, currentKey: string | undefine
  * Hazırlanan kadro mesajı eskidi mi? Yalnızca sayfadaki kadro sürümü mesajınkinden YENİYSE.
  * Sunucudan yeni gelen mesaj, sayfa henüz eski sürümü gösterirken (ör. diğer admin kaydetti) eski sayılmaz.
  */
+/** Sunucudan hazırlanan kadro mesajı en fazla bu kadar süre kullanılır; sonra tekrar en son kayıtlı kadro alınır. */
+export const ROSTER_TTL_MS = 60_000;
+
+/** Hazırlanan kadro mesajının süresi doldu mu? preparedAt yoksa (hazır katılım/sonuç mesajı) asla dolmaz. */
+export const isRosterExpired = (preparedAt: number | undefined, now: number) => preparedAt !== undefined && now - preparedAt >= ROSTER_TTL_MS;
+
 export const isStaleRoster = (preparedKey: string | undefined, currentKey: string | undefined) =>
   preparedKey !== undefined && currentKey !== undefined && Number(currentKey) > Number(preparedKey);
 

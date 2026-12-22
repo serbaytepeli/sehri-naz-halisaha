@@ -21,6 +21,8 @@ import {
   whatsappAppUrl,
   whatsappUrl,
   isMobileDevice,
+  isRosterExpired,
+  ROSTER_TTL_MS,
   type SavedMatch,
 } from '../lib/share.ts';
 import type { RosterRow, Team } from '../lib/utils.ts';
@@ -466,6 +468,35 @@ test('akış: iki admin; eski sürümle kayıt reddedilir; her kayıttan sonra m
   const c = await match(new Date(Date.now() + 5 * 86_400_000).toISOString());
   await pg.query("update matches set status = 'CANCELLED' where id = $1", [c]);
   assert.equal(rosterShare(await snapshot(c)), null);
+});
+
+test('kadro mesajı süresi: 60 sn sonra (ve arka plandan dönüşte, ts=0) geçersiz; hazır mesajlar süresiz', () => {
+  assert.equal(ROSTER_TTL_MS, 60_000);
+  const t = 1_000_000;
+  assert.equal(isRosterExpired(t, t), false);
+  assert.equal(isRosterExpired(t, t + 59_999), false);
+  assert.equal(isRosterExpired(t, t + 60_000), true, 'tam 60 sn: geçersiz');
+  assert.equal(isRosterExpired(t, t + 3_600_000), true, 'zamanlayıcı arka planda durmuş olsa da dokunma anında yakalanır');
+  assert.equal(isRosterExpired(0, t), true, 'arka plandan dönüş: hemen geçersiz');
+  assert.equal(isRosterExpired(undefined, t + 10 ** 12), false, 'katılım/gelemeyecek/sonuç mesajı süresi dolmaz');
+});
+
+test('akış: iki admin; A kadro mesajını hazırlar, B değiştirir (A sayfası aynı sürümde) → 60 sn sonra A yeniden hazırlar ve güncel kadroyu alır', async () => {
+  const { ids, snapshot, version, save, match } = await setup();
+  const m = await match(new Date(Date.now() + 3 * 86_400_000).toISOString());
+  await save(m, ids.slice(0, 7), ids.slice(7, 14), [], await version(m));
+  const pageA = String(await version(m));
+  const t0 = 5_000_000;
+  const preparedA = { ...rosterShare(await snapshot(m))!, ts: t0 }; // A: 1. adım (7/7)
+  assert.match(preparedA.text, /KADROLAR HAZIR!/);
+  await save(m, ids.slice(0, 6), ids.slice(7, 14), [ids[6]], await version(m)); // B: Mavi 6/7 (A sayfası yenilenmedi)
+  // A sayfasındaki sürüm değişmedi: sürüm koruması bunu göremez; süre koruması görür.
+  assert.equal(isStaleRoster(preparedA.key, pageA), false);
+  assert.equal(isRosterExpired(preparedA.ts, t0 + 30_000), false, '60 sn içinde aynı hazırlanan mesaj (bilinen kısa pencere)');
+  assert.equal(isRosterExpired(preparedA.ts, t0 + 60_000), true, '60 sn sonra eski mesaj kullanılmaz');
+  const fresh = rosterShare(await snapshot(m))!; // düğme geri geldi, A tekrar dokunur
+  assert.match(fresh.text, /\*MAVİ TAKIM \(6\/7\)\*[\s\S]*7\. ❌ BOŞ/);
+  assert.notEqual(fresh.text, preparedA.text);
 });
 
 test('eski kadro mesajı: yalnızca sayfadaki sürüm mesajınkinden yeniyse eski sayılır', () => {

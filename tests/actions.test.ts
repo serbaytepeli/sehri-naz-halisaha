@@ -131,17 +131,30 @@ test('WhatsApp paylaşımı: canlı alan adı sabit, otomatik açma yok, kopyala
   // PR #7 mobil: whatsapp:// yalnızca kullanıcının dokunduğu düz bağlantıda (yeni sekme yok); sunucu yanıtından sonra
   // uygulama açılmaz (2 adım). Paylaşım menüsü tıklama içinde senkron; zaman aşımıyla yönlendirme yok.
   assert.equal([...client.matchAll(/whatsappAppUrl\(/g)].length, 1);
-  assert.match(client, /<a href=\{whatsappAppUrl\(msg\)\} aria-disabled=\{busy\} className=/);
+  assert.match(client, /<a\s+href=\{whatsappAppUrl\(msg\)\}\s+aria-disabled=\{busy\}\s+className=/);
   const prepareFn = client.slice(client.indexOf('const prepareMobile = ('), client.indexOf('\n  };', client.indexOf('const prepareMobile = (')));
   assert.ok(prepareFn && !/window\.open|whatsapp|location/.test(prepareFn), 'mobil hazırlık: sekme/uygulama açmaz');
   assert.match(client, /onClick=\{mobile \? prepareMobile : shareDesktop\}/);
   assert.match(client, /else if \(mobile && ready\) primary = appLink\(ready, 'WhatsApp Uygulamasında Aç'\);/);
   assert.match(client, /const shareOther = \(msg: string\) => \{\s*const result = shareNatively\(msg\);/, 'paylaşım menüsü ilk ifade (senkron)');
   assert.match(client, /\{mobile && native && ready && \(/, 'paylaşım menüsü yalnızca mobilde, destek varsa ve hazır mesajla');
-  assert.ok(!/navigator\.share|setTimeout|setInterval/.test(client), 'paylaşım lib/clipboard.ts üzerinden; zamanlayıcı yok');
+  assert.ok(!/navigator\.share|setInterval/.test(client), 'paylaşım lib/clipboard.ts üzerinden');
+  // Kadro mesajı süresi (60 sn / arka plandan dönüş): tek etki, tek zamanlayıcı; yalnızca mesajı bırakır, hiçbir şey açmaz.
+  assert.equal([...client.matchAll(/useEffect\(/g)].length, 1);
+  assert.equal([...client.matchAll(/setTimeout\(/g)].length, 1);
+  const effect = client.slice(client.indexOf('useEffect(() => {'), client.indexOf('}, [ts, busy]);'));
+  assert.ok(effect.length > 0 && !/window\.open|whatsapp|location\.|\.click\(|share|copy|load\(/i.test(effect), 'etki yalnızca mesajı geçersiz kılar');
+  assert.match(effect, /if \(ts === undefined\) return;/, 'hazır katılım/sonuç mesajları süresiz');
+  assert.match(effect, /const timer = busy \? undefined : setTimeout\(expire,/, 'süren işlem bölünmez');
+  assert.match(effect, /addEventListener\('visibilitychange', onShow\)/);
+  // Dokunma anında da kontrol: süresi dolmuş kadro mesajıyla uygulama/menü/kopyalama yapılmaz.
+  assert.match(client, /onClick=\{\(e\) => \{\s*if \(expiredNow\(\)\) \{\s*e\.preventDefault\(\);\s*expire\(\);/);
+  assert.match(client, /onClick=\{\(\) => \(expiredNow\(\) \? expire\(\) : shareOther\(ready\)\)\}/);
+  assert.match(client, /onClick=\{\(\) => \(expiredNow\(\) \? expire\(\) : copy\(prepared\.text, true\)\)\}/);
+  assert.match(client, /setPrepared\(\{ \.\.\.share, \.\.\.\(load && \{ at: formatTime\(new Date\(\)\), ts: Date\.now\(\) \}\) \}\)/, 'süre yalnızca sunucudan hazırlanan kadro mesajında');
   const shareOtherFn = client.slice(client.indexOf('const shareOther = ('), client.indexOf('\n  };', client.indexOf('const shareOther = (')));
   assert.ok(!/cancelled/.test(shareOtherFn) && /r === 'failed' \|\| r === 'unsupported'/.test(shareOtherFn), 'iptal hata sayılmaz');
-  assert.ok(!/useEffect|\.click\(\)|window\.location|location\.(assign|replace)/.test(client));
+  assert.ok(!/\.click\(\)|window\.location|location\.(assign|replace)/.test(client));
   assert.match(client, /href=\{whatsappUrl\(text!\)\}\s*target="_blank"\s*rel="noopener noreferrer"/);
   // Pano (PR #6): kopyalama tıklama içinde, hiçbir await'ten önce, tek ortak yardımcıyla başlar (Safari/WebKit
   // kullanıcı etkinleştirmesi). İstemci panoya doğrudan yazmaz; başarı yalnızca "copied" sonucunda bildirilir.
@@ -149,7 +162,7 @@ test('WhatsApp paylaşımı: canlı alan adı sabit, otomatik açma yok, kopyala
   const copyFn = client.slice(client.indexOf('const copy = ('), client.indexOf('\n  };', client.indexOf('const copy = (')));
   assert.match(copyFn, /^const copy = \([^)]*\) => \{\s*const result = copyMessage\(/, 'copyMessage ilk ifade (senkron)');
   assert.match(client, /onClick=\{\(\) => copy\(load \? source\(\) : text!\)\}/, 'Mesajı Kopyala: sunucu isteği ve pano aynı tıklamada başlar');
-  assert.match(client, /onClick=\{\(\) => copy\(prepared\.text, true\)\}>\s*Hazırlanan Mesajı Kopyala/, 'tekrar dene: hazırlanan metin yeni tıklamada');
+  assert.match(client, /onClick=\{\(\) => \(expiredNow\(\) \? expire\(\) : copy\(prepared\.text, true\)\)\}>\s*Hazırlanan Mesajı Kopyala/, 'tekrar dene: hazırlanan metin yeni tıklamada');
   assert.match(copyFn, /r\.status === 'copied'\s*\? \{ tone: 'ok', msg: '✓ Mesaj panoya kopyalandı\.' \}/);
   assert.match(copyFn, /if \(r\.status === 'prepare-failed'\) \{\s*setPrepared\(null\);/, 'sunucu hatası: eski mesaj tutulmaz');
   assert.ok(!/await/.test(copyFn.slice(0, copyFn.indexOf('copyMessage('))));
