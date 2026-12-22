@@ -7,7 +7,8 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 const SOURCE = readFileSync(new URL('../app/actions.ts', import.meta.url), 'utf8');
-const PUBLIC = ['playerLogin', 'adminLogin', 'logout'];
+// setAttendance oyuncu işlemidir: kendi oturumundaki oyuncu için çalışır (aşağıdaki ayrı test).
+const PUBLIC = ['playerLogin', 'adminLogin', 'logout', 'setAttendance'];
 
 test('oyuncu admin işlemi yapamaz: tüm admin action\'ları sunucuda admin() kontrolünden geçer', () => {
   const actions = [...SOURCE.matchAll(/export async function (\w+)\(/g)].map((m) => m[1]);
@@ -45,4 +46,40 @@ test('admin girişi ve yetkisi yalnızca admins tablosundan doğrulanır (ortam 
   assert.match(session, /from\('admins'\)[\s\S]*eq\('id', p\.id\)[\s\S]*return adminSessionValid\(p, row, secret\(\)\);/);
   // Hız sınırı korunur.
   assert.match(SOURCE, /rateLimit\(await clientKey\('admin'\), 5, 900\);\s*await rateLimit\('admin:all', 50, 3600\);/);
+});
+
+test('katılım bildirimi yalnızca oturumdaki oyuncu için yapılır; istemciden oyuncu id\'si alınmaz', () => {
+  const start = SOURCE.indexOf('export async function setAttendance(');
+  const end = SOURCE.indexOf('\nexport ', start + 1);
+  const body = SOURCE.slice(start, end === -1 ? undefined : end);
+  assert.ok(start > 0);
+  // Oturum kontrolü, veritabanına dokunmadan önce yapılır.
+  assert.match(body, /const \{ playerId \} = await getViewer\(\);\s*if \(!playerId\) return \{ error: 'Bu işlem için oyuncu girişi gerekir\.' \};/);
+  assert.ok(body.indexOf('if (!playerId)') < body.indexOf('db()'));
+  assert.match(body, /rpc\('set_attendance', \{ p_match: id\(fd\), p_player: playerId, p_available: available \}\)/);
+  // Formdan yalnızca maç id'si ve yön okunur.
+  assert.deepEqual([...body.matchAll(/fd(?:, |\.get\()'(\w+)'/g)].map((m) => m[1]), ['available']);
+  assert.ok(!/player_id|playerId'|'player'/.test(body.replace(/p_player: playerId/, '')));
+});
+
+test('kadro kaydı ve kopyalamalı maç oluşturma sürüm bilgisiyle yapılır', () => {
+  assert.match(SOURCE, /p_version: int\(fd, 'version'\)/);
+  assert.match(SOURCE, /p_copy_from: copy \? int\(fd, 'source'\) : null/);
+  assert.match(SOURCE, /p_source_version: copy \? int\(fd, 'source_version'\) : null/);
+});
+
+test('sürüm, id, katılım yönü ve oyuncu listesi katı doğrulanır (eksik değer 0/false olmaz)', () => {
+  const body = (name: string) => {
+    const start = SOURCE.indexOf(`function ${name}(`);
+    return SOURCE.slice(start, SOURCE.indexOf('\n}', start));
+  };
+  assert.match(body('int'), /parseNonNegInt\(fd\.get\(key\)\);\s*if \(n === null\) throw/);
+  assert.match(SOURCE, /const id = \(fd: FormData\) => \{\s*const n = parseNonNegInt\(fd\.get\('id'\)\);\s*if \(!n\) throw/);
+  assert.match(body('sourcePlayers'), /parseIdList\(fd\.get\('source_players'\)\);\s*if \(!ids\) throw/);
+  const attendance = body('setAttendance');
+  assert.match(attendance, /const available = parseFlag\(fd\.get\('available'\)\);\s*if \(available === null\) return \{ error:/);
+  assert.ok(attendance.indexOf('available === null') < attendance.indexOf("rpc('set_attendance'"));
+  // Eski gevşek dönüşümler kalmadı.
+  assert.ok(!/Number\(fd\.get\(/.test(SOURCE));
+  assert.ok(!/str\(fd, 'available'\)/.test(SOURCE));
 });

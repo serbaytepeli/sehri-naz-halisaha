@@ -116,15 +116,16 @@ const TEAM_STYLE = {
   blue: { box: 'border-blue-600', head: 'bg-blue-600 text-white' },
   orange: { box: 'border-orange-600', head: 'bg-orange-600 text-white' },
   gray: { box: 'border-gray-300', head: 'bg-gray-100 text-gray-800' },
+  red: { box: 'border-red-200', head: 'bg-red-50 text-red-800' },
 };
 
-export function TeamList({ title, names, color, max }: { title: string; names: string[]; color: 'blue' | 'orange' | 'gray'; max?: number }) {
+export function TeamList({ title, names, color, max }: { title: string; names: string[]; color: 'blue' | 'orange' | 'gray' | 'red'; max?: number }) {
   const style = TEAM_STYLE[color];
   return (
     <section className={`overflow-hidden rounded-2xl border-2 bg-white shadow-sm ${style.box}`}>
       <h2 className={`flex items-center justify-between gap-2 px-4 py-2.5 font-bold ${style.head}`}>
         <span className="flex items-center gap-2">
-          <Jersey color={color} className="size-5" />
+          {color !== 'red' && <Jersey color={color} className="size-5" />}
           {title}
         </span>
         <span className="text-sm font-semibold tabular-nums">{max ? `${names.length}/${max}` : names.length}</span>

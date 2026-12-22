@@ -5,14 +5,14 @@ import { redirect } from 'next/navigation';
 import { checkAdminLogin, type AdminRow } from '@/lib/crypto';
 import { db, errorMessage, must, UserError } from '@/lib/db';
 import { clearSessions, clientKey, getViewer, setSession } from '@/lib/session';
-import { fromLocalInput, normalizeName, normalizePhone, type Team } from '@/lib/utils';
+import { fromLocalInput, normalizeName, normalizePhone, parseFlag, parseIdList, parseNonNegInt, type Team } from '@/lib/utils';
 
 export type State = { error?: string; ok?: string } | null;
 
 const str = (fd: FormData, key: string) => String(fd.get(key) ?? '');
 const id = (fd: FormData) => {
-  const n = Number(fd.get('id'));
-  if (!Number.isSafeInteger(n) || n <= 0) throw new UserError('Geçersiz kayıt.');
+  const n = parseNonNegInt(fd.get('id'));
+  if (!n) throw new UserError('Geçersiz kayıt.'); // eksik, boş, 0 veya hatalı
   return n;
 };
 
@@ -82,8 +82,32 @@ function matchDate(fd: FormData): string {
   return d.toISOString();
 }
 
+/** Negatif olmayan tam sayı (kadro sürümü 0 olabilir); eksik, boş veya hatalı değer reddedilir. */
+function int(fd: FormData, key: string): number {
+  const n = parseNonNegInt(fd.get(key));
+  if (n === null) throw new UserError('Geçersiz kayıt. Sayfayı yenileyip tekrar deneyin.');
+  return n;
+}
+
 export async function createMatch(_: State, fd: FormData) {
-  return admin('Maç oluşturuldu.', async () => must(await db().from('matches').insert({ match_date: matchDate(fd) })));
+  const copy = fd.get('copy') === '1';
+  return admin(copy ? 'Maç oluşturuldu, önceki maçın kadrosu kopyalandı.' : 'Maç oluşturuldu.', async () =>
+    must(
+      await db().rpc('create_match', {
+        p_date: matchDate(fd),
+        p_copy_from: copy ? int(fd, 'source') : null,
+        p_source_version: copy ? int(fd, 'source_version') : null,
+        p_source_players: copy ? sourcePlayers(fd) : null,
+      }),
+    ),
+  );
+}
+
+/** Önizlemede gösterilen, kopyalanacak oyuncuların id listesi; veritabanı aynı listeyi doğrular. */
+function sourcePlayers(fd: FormData): number[] {
+  const ids = parseIdList(fd.get('source_players'));
+  if (!ids) throw new UserError('Geçersiz kayıt. Sayfayı yenileyip tekrar deneyin.');
+  return ids;
 }
 
 export async function updateMatchDate(_: State, fd: FormData) {
@@ -101,7 +125,7 @@ export async function setMatchStatus(_: State, fd: FormData) {
 
 export async function saveRoster(_: State, fd: FormData) {
   return admin('Kadro kaydedildi.', async () => {
-    const teams: Record<Team, number[]> = { BLUE: [], ORANGE: [], SUBSTITUTE: [] };
+    const teams: Record<Team, number[]> = { BLUE: [], ORANGE: [], SUBSTITUTE: [], UNAVAILABLE: [] };
     for (const [key, value] of fd.entries()) {
       const playerId = Number(key.slice(2));
       if (!key.startsWith('t_') || !Number.isSafeInteger(playerId) || typeof value !== 'string' || !(value in teams)) continue;
@@ -113,7 +137,9 @@ export async function saveRoster(_: State, fd: FormData) {
         p_blue: teams.BLUE,
         p_orange: teams.ORANGE,
         p_subs: teams.SUBSTITUTE,
+        p_unavailable: teams.UNAVAILABLE,
         p_correction: str(fd, 'correction') === '1',
+        p_version: int(fd, 'version'),
       }),
     );
   });
@@ -129,4 +155,24 @@ export async function setResult(_: State, fd: FormData) {
 
 export async function togglePlayer(_: State, fd: FormData) {
   return admin('Oyuncu durumu güncellendi.', async () => must(await db().from('players').update({ is_active: str(fd, 'active') === '1' }).eq('id', id(fd))));
+}
+
+/**
+ * Oyuncu kendi katılım durumunu bildirir. Oyuncu kimliği yalnızca imzalı oturumdan alınır; formdan oyuncu id'si okunmaz.
+ * Kurallar (kadroda olma, planlanmış ve başlamamış maç) veritabanında set_attendance ile uygulanır.
+ */
+export async function setAttendance(_: State, fd: FormData): Promise<State> {
+  const { playerId } = await getViewer();
+  if (!playerId) return { error: 'Bu işlem için oyuncu girişi gerekir.' };
+  const available = parseFlag(fd.get('available'));
+  if (available === null) return { error: 'Geçersiz işlem. Sayfayı yenileyip tekrar deneyin.' };
+  try {
+    const team = must<Team>(await db().rpc('set_attendance', { p_match: id(fd), p_player: playerId, p_available: available }));
+    if (!available) return { ok: 'Katılamayacağın bildirildi. Yönetici kadroyu yeniden düzenleyebilir.' };
+    return { ok: team === 'SUBSTITUTE' ? 'Katılım durumun güncellendi. Yedek listesine eklendin.' : 'Zaten kadrodasın.' };
+  } catch (e) {
+    return { error: errorMessage(e) };
+  } finally {
+    revalidatePath('/', 'layout');
+  }
 }

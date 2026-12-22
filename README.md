@@ -4,8 +4,8 @@
 
 Her çarşamba 22.00'de oynanan 7'ye 7 halısaha maçlarını yönetmek için basit bir web sitesi. WhatsApp grubunda paylaşılan bağlantıdan telefonla kullanılır.
 
-- **Oyuncular:** ad, soyad ve telefon numarasıyla kayıt olur veya giriş yapar. Gelecek maçı, takımları, geçmiş maçları ve liderlik tablosunu görür.
-- **Admin:** maç oluşturur, tarihini değiştirir, takımları ve yedekleri belirler, maçı iptal eder veya tekrar planlar, sonucu girer veya düzeltir, oyuncuları aktif ya da pasif yapar.
+- **Oyuncular:** ad, soyad ve telefon numarasıyla kayıt olur veya giriş yapar. Gelecek maçı, takımları, geçmiş maçları ve liderlik tablosunu görür. Kadrosunda olduğu, henüz başlamamış maç için **"Bu maça gelemeyeceğim"** diyebilir ve bunu geri alabilir.
+- **Admin:** maç oluşturur (isterse önceki maçın kadrosunu kopyalayarak), tarihini değiştirir, takımları, yedekleri ve gelemeyecekleri belirler, maçı iptal eder veya tekrar planlar, sonucu girer veya düzeltir, oyuncuları aktif ya da pasif yapar.
 
 İstatistikler ayrı sayaçlarda tutulmaz. Tamamlanan maçlardan her seferinde yeniden hesaplanır, bu yüzden sonuç düzeltildiğinde liderlik tablosu kendiliğinden doğru olur.
 
@@ -68,8 +68,9 @@ npm run build
 2. `supabase/migrations/0001_init.sql` dosyasının tüm içeriğini yapıştırın ve **Run** düğmesine basın.
 3. Yeni bir sorgu açıp `supabase/migrations/0002_result_after_start.sql` dosyasını aynı şekilde çalıştırın.
 4. Yeni bir sorgu açıp `supabase/migrations/0003_multiple_admins.sql` dosyasını aynı şekilde çalıştırın.
-5. **Table Editor**'da `players`, `matches`, `match_players`, `rate_limits` ve `admins` tablolarının oluştuğunu kontrol edin.
-6. Bölüm 7'deki "Admin ekleme" adımıyla ilk admin hesabını oluşturun.
+5. Yeni bir sorgu açıp `supabase/migrations/0004_match_attendance.sql` dosyasını aynı şekilde çalıştırın.
+6. **Table Editor**'da `players`, `matches`, `match_players`, `rate_limits` ve `admins` tablolarının oluştuğunu kontrol edin.
+7. Bölüm 7'deki "Admin ekleme" adımıyla ilk admin hesabını oluşturun.
 
 Bu migration tüm tablolarda RLS'yi açar ve `anon` ile `authenticated` rollerinin tüm yetkilerini kaldırır. Tarayıcıdan veritabanına doğrudan erişilemez. Bütün işlemler Next.js sunucusundan, gizli anahtarla yapılır.
 
@@ -117,6 +118,40 @@ Bu migration yalnızca yeni `admins` tablosunu ekler. Oyuncu, maç ve kadro veri
 7. **Giriş olmazsa:** önce listeleme sorgusuyla kullanıcı adını ve durumu kontrol edin; gerekirse "Şifre değiştirme" adımıyla hash'i yenileyin. Sorun sürerse Vercel → Deployments → önceki deployment → **Instant Rollback** ile eski sürüme dönün. Ortam değişkenleri silinmediği sürece eski sürüm eskisi gibi çalışır.
 8. **İsteğe bağlı temizlik:** yeni sürümle girişi doğruladıktan **sonra** Vercel'deki `ADMIN_USERNAME` ve `ADMIN_PASSWORD_HASH` değişkenlerini silebilirsiniz. Uygulama bunları okumaz. Rollback ihtimali için bir süre bırakmanız da sorun değildir.
 9. İkinci admini Bölüm 7'deki "Admin ekleme" adımıyla ekleyin.
+
+### 6.3. Mevcut kurulumu güncelleme: `0004_match_attendance.sql` (katılım ve kadro kopyalama)
+
+Bu migration:
+
+- `match_players.team` alanına dördüncü değer olarak `UNAVAILABLE` (gelemeyecek) ekler. Mevcut `BLUE`, `ORANGE`, `SUBSTITUTE` değerleri ve kayıtlar değişmez.
+- `matches` tablosuna `roster_version` sütununu ekler (varsayılan `0`). Kadro veya katılım her değiştiğinde 1 artar. Admin, kadro ekranını açtığı sürümle kaydeder; arada bir oyuncu "gelemeyeceğim" dediyse veya başka bir admin kaydettiyse kayıt reddedilir ve güncel kadro gösterilir.
+- Üç yeni fonksiyon ekler: dört listeli ve sürüm kontrollü `save_roster` (7 parametre), `set_attendance` ve `create_match`. Yalnızca sunucu (`service_role`) çalıştırabilir.
+- Eski 5 parametreli `save_roster` aynı imzayla kalır, bu sayede **şu an yayında olan sürüm migration'dan sonra da aynen çalışır**. Yalnızca gelemeyecek bilgisini korumak için güncellenir: aynı maç satırı kilidini kullanır, `UNAVAILABLE` kayıtlarını silmez, kadro gerçekten değiştiyse `roster_version`'ı artırır ve gelemeyecek bir oyuncuyu takıma veya yedeğe almaya çalışan kaydı açık Türkçe hatayla reddeder.
+- Oyuncu, maç ve kadro verilerine ve istatistiklere dokunmaz. Tekrar çalıştırılması güvenlidir. (Bu PR'ın önceki taslağı uygulanmışsa eski 3 parametreli `create_match` kaldırılır.)
+
+Sıra:
+
+1. Supabase Dashboard → **SQL Editor** → **New query** → `supabase/migrations/0004_match_attendance.sql` dosyasının tüm içeriğini yapıştırıp **Run**. "Success. No rows returned" görmelisiniz.
+2. Doğrulamak için yeni bir sorguda çalıştırın:
+
+   ```sql
+   select
+     (select count(*) from pg_proc where proname in ('set_attendance', 'create_match')) as yeni_fonksiyon,  -- 2
+     (select count(*) from pg_proc where proname = 'save_roster') as kadro_fonksiyonu,                     -- 2 (eski + yeni)
+     has_function_privilege('anon', 'set_attendance(bigint, bigint, boolean)', 'execute') as anon_erisimi, -- false
+     (select count(*) from matches where roster_version <> 0) as degisen_mac;                              -- 0
+   ```
+
+3. Sitenin eskisi gibi çalıştığını kontrol edin (ana sayfa, liderlik, admin paneli).
+4. Bundan sonra PR'ı `main`'e merge edin; Vercel yeni sürümü yayınlar. Admin panelini bir kez yenileyin.
+5. Supabase yeni fonksiyonları birkaç saniye içinde API'ye ekler. Yeni sürümde "Could not find the function" hatası görülürse SQL Editor'da `notify pgrst, 'reload schema';` çalıştırın.
+
+Geri dönüş: sorun olursa Vercel → Deployments → önceki deployment → **Instant Rollback**. Migration'ın geri alınması gerekmez. Geri dönülen sürümde:
+
+- Oyuncular katılım bildiremez ve gelemeyecek oyuncular sayfalarda ve admin panelinde listelenmez; ancak **kayıtları silinmez**. Takım ve yedek sayıları doğru görünür.
+- Admin kadroyu kaydedebilir; gelemeyecek oyuncular korunur ve kadro sürümü artar.
+- Ekran açıldıktan sonra bir oyuncu "gelemeyeceğim" dediyse ve eski ekranla kaydedilen kadro o oyuncuyu hâlâ takımda veya yedekte gösteriyorsa kayıt yapılmaz: "Bu kayıt, maça gelemeyeceğini bildiren bir oyuncuyu takıma veya yedeğe alıyor… Sayfayı yenileyip tekrar deneyin." Sayfa yenilenince kayıt yapılabilir.
+- Gelemeyecek bir oyuncuyu tekrar kadroya almak (bildirimi geçersiz kılmak) yalnızca yeni sürümden yapılabilir. Yeni sürüme dönüldüğünde bütün bilgiler yerindedir.
 
 ## 7. Admin hesaplarını yönetme
 
@@ -204,23 +239,43 @@ Lokal ortamda bu değerler `.env.local` dosyasına yazılır. `.env*` dosyaları
 ## 12. İlk maçı oluşturma
 
 1. Yönetim panelinde **Yeni Maç Oluştur** alanında sıradaki çarşamba 22.00 hazır gelir. **Maç Oluştur** düğmesine basın.
+   - Daha önce tamamlanmış bir maç varsa **Önceki maçın kadrosunu kopyala** kutusu işaretli gelir. Altında kaynak maçın tarihi ve kopyalanacak Mavi, Turuncu, Yedek ve toplam oyuncu sayısı görünür. Kaynak, yeni maçtan önceki en son **tamamlanmış** maçtır; iptal edilen veya sonucu girilmemiş maçlar kullanılmaz.
+   - Takım atamaları aynen kopyalanır. Gelemeyecekler, pasif oyuncular, sonuç ve maç durumu kopyalanmaz. Yeni maç "Planlandı" durumunda ve sonuçsuz oluşur; kaynak maç değişmez.
+   - Kutuyu kaldırırsanız maç boş kadroyla oluşur. Tarihi değiştirdiğinizde kaynak maç değişiyorsa, önizlemeden sonra kaynak kadro düzeltildiyse veya kopyalanacak oyunculardan biri aktif/pasif yapıldıysa maç oluşturulmaz ve uyarı çıkar; sayfa güncel önizlemeyle yenilenir. Kopyalanan oyuncular her zaman önizlemedekilerle birebir aynıdır.
 2. **Maçlar** listesinden maçı seçin.
-3. **Takımlar ve Yedekler** bölümünde her oyuncu için Mavi, Turuncu veya Yedek seçin. Arama kutusunu kullanabilirsiniz. Sonra **Kadroyu Kaydet** düğmesine basın.
+3. **Takımlar ve Yedekler** bölümünde her oyuncu için Mavi, Turuncu, Yedek veya Gelemez seçin. Arama kutusunu kullanabilirsiniz. Sonra **Kadroyu Kaydet** düğmesine basın.
+   - Dört bölüm vardır: **Mavi Takım (X/7)**, **Turuncu Takım (X/7)**, **Yedekler**, **Gelemeyecekler**. Takımdaki boş yerler sarı uyarıyla gösterilir.
+   - Bir oyuncu "Bu maça gelemeyeceğim" derse takımından veya yedeklerden çıkar, **Gelemeyecekler** bölümüne geçer ve takım sayısı düşer. Yerine kimin gireceğine admin karar verir (otomatik yedek ataması yapılmaz): yedeği veya havuzdaki başka bir aktif oyuncuyu takıma alıp kaydedin.
+   - Gelemeyeceğini bildiren oyuncuyu tekrar yedeğe veya takıma alırken onay sorulur. Admin bir oyuncuyu elle de **Gelemez** yapabilir.
+   - Ekranı açtıktan sonra bir oyuncu durum bildirdiyse veya başka bir admin kadroyu kaydettiyse kaydınız reddedilir: "Maç kadrosu başka bir kullanıcı tarafından güncellendi…" mesajıyla ekran güncel kadroya döner. Kontrol edip tekrar kaydedin.
 4. Maç başladıktan sonra **Mavi Kazandı**, **Beraberlik** veya **Turuncu Kazandı** düğmelerinden birine basın. Sonuç düğmeleri şu durumlarda kapalıdır ve nedeni altında yazar: maç saati henüz gelmemişse, kayıtlı kadroda iki takımda 7'şer oyuncu yoksa veya kaydedilmemiş kadro değişikliği varsa. Aynı kurallar veritabanında da uygulanır.
 5. Yanlış girilen bir sonuç aynı düğmelerle düzeltilir. Tamamlanmış bir maçın kadrosu **Kadroyu Düzelt** ile değiştirilir ve istatistikler yeniden hesaplanır.
+
+### 12.1. Oyuncu katılım bildirimi
+
+Oyuncu, maç detay sayfasında bu maçtaki durumunu görür: **Mavi Takım**, **Turuncu Takım**, **Yedek** veya **Gelemeyecek**.
+
+- Takımda veya yedekteyse **Bu maça gelemeyeceğim** düğmesi görünür. Onaydan sonra Gelemeyecekler listesine geçer.
+- Gelemeyecek listesindeyse **Tekrar katılabilirim** düğmesi görünür. Onaydan sonra **Yedek** listesine eklenir; eski takımına otomatik dönmez.
+- Yalnızca kendi durumunu değiştirebilir. Oyuncu kimliği sunucudaki imzalı oturumdan alınır. Kadroda olmayan oyuncu, iptal edilen, tamamlanan veya başlamış maçlarda değişiklik yapılamaz; bu kurallar veritabanında da uygulanır.
+- Gelemeyecek oyuncular takım sınırına ve yedek sayısına dahil değildir, maç istatistiği almaz. Bildirim yalnızca o maçı etkiler; oyuncunun aktif/pasif durumunu değiştirmez.
 
 ## 13. Canlı ortam doğrulama adımları
 
 1. Siteyi telefondan açın. Giriş ekranı gelmeli.
 2. Kendi bilgilerinizle kayıt olun. Ana sayfa açılmalı.
 3. Çıkış yapın ve aynı telefonla farklı bir adla girmeyi deneyin. Hata mesajı görmelisiniz.
-4. `/admin` adresinden admin girişi yapın. Alt menüde **Yönetim** bağlantısı görünmeli.
+4. `/admin` adresinden admin girişi yapın. Üst menüde **Yönetim** bağlantısı görünmeli.
 5. Bir maç oluşturun ve ana sayfada göründüğünü kontrol edin. Maçı iptal edin: ana sayfada "Bu haftaki maç iptal edildi" yazmalı. Ardından **Maçı Tekrar Planla** ile geri alın.
 6. Tablolara doğrudan erişimin kapalı olduğunu kontrol edin. Aşağıdaki komutu Supabase'in **publishable/anon** (gizli olmayan) anahtarıyla çalıştırın. `permission denied` yanıtı almalısınız:
 
    ```bash
    curl "https://<proje>.supabase.co/rest/v1/players" -H "apikey: <publishable-anahtar>"
    ```
+
+7. **Kadro kopyalama:** yeni maç oluştururken **Önceki maçın kadrosunu kopyala** önizlemesindeki sayıların son tamamlanan maçla (gelemeyecekler ve pasifler hariç) uyuştuğunu, yeni maçın "Planlandı" ve sonuçsuz oluştuğunu, liderlik tablosunun değişmediğini kontrol edin.
+8. **Katılım:** kadroda olduğunuz gelecek maçın detayında **Bu maça gelemeyeceğim** deyin. Takım sayısı bir düşmeli, adınız **Gelemeyecekler** altında görünmeli. **Tekrar katılabilirim** ile **Yedek** listesine geçtiğinizi görün. Admin panelinde dört bölümün sayıları aynı olmalı.
+9. **Eski ekran koruması:** admin panelini bir sekmede açın, başka cihazdan bir oyuncu olarak "gelemeyeceğim" deyin, sonra admin sekmesinde kadroyu kaydetmeyi deneyin. "Maç kadrosu başka bir kullanıcı tarafından güncellendi…" mesajı görünmeli ve ekran güncel kadroya dönmeli.
 
 ## 14. Ücretsiz planların bilinen sınırlamaları
 
@@ -233,6 +288,7 @@ Lokal ortamda bu değerler `.env.local` dosyasına yazılır. `.env*` dosyaları
 Oyuncu girişi yalnızca **ad + soyad + telefon numarası** ile yapılır. SMS veya e-posta doğrulaması yoktur. Bu bilgileri bilen biri o oyuncu gibi giriş yapabilir. Küçük bir arkadaş grubunda bu bilinçli olarak kabul edilmiştir, çünkü oyuncular yalnızca **görüntüleme** yapabilir. Alınan önlemler:
 
 - Oyuncu oturumu 30 gün geçerlidir; süre dolunca aynı bilgilerle tekrar giriş yapılır.
+- **Katılım bildirimi de bu sınırlamaya tabidir:** bir oyuncunun ad, soyad ve telefonunu bilen biri onun adına "gelemeyeceğim" diyebilir. Etkisi sınırlıdır: oyuncu yalnızca gelemeyecek ↔ yedek arasında geçiş yapabilir, takım seçemez, başka oyuncuyu değiştiremez ve kararı her zaman admin verir. Doğrulamalı giriş (SMS, şifre) bu projenin kapsamı dışındadır.
 - Oyuncu oturumu hiçbir şekilde admin yetkisine dönüşmez. Admin çerezi ayrıdır, ayrı rol ile imzalanır ve her admin işleminde sunucuda kontrol edilir.
 - Admin oturumu admin kimliğini ve şifre hash'inin parmak izini taşır. Her istekte hesabın hâlâ aktif olduğu ve şifresinin değişmediği veritabanından doğrulanır; pasifleştirme veya şifre değişikliği açık oturumları hemen geçersiz kılar.
 - Kayıtlı bir telefonla farklı ad soyad girilirse mevcut kayıt değişmez, giriş reddedilir.

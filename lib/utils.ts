@@ -1,5 +1,6 @@
 export const TZ = 'Europe/Istanbul';
-export type Team = 'BLUE' | 'ORANGE' | 'SUBSTITUTE';
+/** UNAVAILABLE: gelemeyecek. Takım sınırına, yedeklere ve istatistiklere girmez. */
+export type Team = 'BLUE' | 'ORANGE' | 'SUBSTITUTE' | 'UNAVAILABLE';
 export type Result = 'BLUE' | 'ORANGE' | 'DRAW';
 export type Status = 'SCHEDULED' | 'CANCELLED' | 'COMPLETED';
 
@@ -129,5 +130,29 @@ export function formatTime(d: string | Date): string {
   return new Date(d).toLocaleTimeString('tr-TR', { timeZone: TZ, hour: '2-digit', minute: '2-digit' }).replace(':', '.');
 }
 
+export const TEAM_TEXT: Record<Team, string> = { BLUE: 'Mavi Takım', ORANGE: 'Turuncu Takım', SUBSTITUTE: 'Yedek', UNAVAILABLE: 'Gelemeyecek' };
 export const STATUS_TEXT: Record<Status, string> = { SCHEDULED: 'Planlandı', CANCELLED: 'İptal edildi', COMPLETED: 'Tamamlandı' };
 export const RESULT_TEXT: Record<Result, string> = { BLUE: 'Mavi Takım Kazandı', ORANGE: 'Turuncu Takım Kazandı', DRAW: 'Beraberlik' };
+
+/* ---------- Form girdisi doğrulama (eksik/boş/hatalı değer sessizce 0 veya false olmaz) ---------- */
+
+/** "0", "12" gibi negatif olmayan tam sayı; eksik, boş, ondalıklı, işaretli veya çok büyük değer -> null. */
+export function parseNonNegInt(v: unknown): number | null {
+  if (typeof v !== 'string' || !/^(0|[1-9]\d{0,15})$/.test(v)) return null;
+  const n = Number(v);
+  return Number.isSafeInteger(n) ? n : null;
+}
+
+/** "1" -> true, "0" -> false; diğer her şey (eksik dahil) -> null. */
+export function parseFlag(v: unknown): boolean | null {
+  return v === '1' ? true : v === '0' ? false : null;
+}
+
+/** "3,7,12" -> [3, 7, 12]; "" -> []. Pozitif ve tekrarsız olmayan veya hatalı liste -> null. */
+export function parseIdList(v: unknown): number[] | null {
+  if (typeof v !== 'string') return null;
+  if (v === '') return [];
+  const ids = v.split(',').map(parseNonNegInt);
+  if (ids.some((n) => !n) || new Set(ids).size !== ids.length) return null;
+  return ids as number[];
+}

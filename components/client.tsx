@@ -78,17 +78,21 @@ const OPTIONS: [Team | '', string, string][] = [
   ['BLUE', 'Mavi', 'bg-blue-600'],
   ['ORANGE', 'Turuncu', 'bg-orange-600'],
   ['SUBSTITUTE', 'Yedek', 'bg-gray-700'],
+  ['UNAVAILABLE', 'Gelemez', 'bg-red-700'],
 ];
 
 const GROUPS: [Team | '', string, string][] = [
   ['BLUE', 'Mavi Takım', 'border-blue-600 bg-blue-50 text-blue-800'],
   ['ORANGE', 'Turuncu Takım', 'border-orange-600 bg-orange-50 text-orange-800'],
   ['SUBSTITUTE', 'Yedekler', 'border-gray-400 bg-gray-50 text-gray-800'],
+  ['UNAVAILABLE', 'Gelemeyecekler', 'border-red-300 bg-red-50 text-red-800'],
   ['', 'Kadroda olmayan aktif oyuncular', 'border-gray-200 bg-white text-gray-600'],
 ];
 
 type MatchToolsProps = {
   matchId: number;
+  /** Kadro sürümü: ekran açıldıktan sonra kadro değiştiyse kayıt veritabanında reddedilir. */
+  version: number;
   completed: boolean;
   cancelled: boolean;
   started: boolean;
@@ -100,7 +104,7 @@ type MatchToolsProps = {
 };
 
 /** Sonuç ve kadro yönetimi. Sonuç butonları kayıtlı kadroya ve maç saatine göre açılır; asıl kontrol veritabanındadır. */
-export function MatchTools({ matchId, completed, cancelled, started, result, players, initial, saveRoster, setResult }: MatchToolsProps) {
+export function MatchTools({ matchId, version, completed, cancelled, started, result, players, initial, saveRoster, setResult }: MatchToolsProps) {
   const [teams, setTeams] = useState<Roster>(initial);
   // Sunucudaki kayıtlı kadro değiştiğinde (kayıt sonrası revalidation, başka sekme/admin) ekrandaki kadro ona eşitlenir.
   // Effect veya yeniden mount yok: React'in "render sırasında state ayarlama" kalıbı; başarı mesajı korunur.
@@ -114,6 +118,12 @@ export function MatchTools({ matchId, completed, cancelled, started, result, pla
   const dirty = rosterChanged(saved, teams);
   const blocked = resultBlockReason({ cancelled, started }, saved, teams);
   const q = query.trim().toLocaleLowerCase('tr');
+  // "Gelemeyecek" bildirmiş oyuncuyu başka listeye alırken admin onaylar.
+  const overridden = players.filter((p) => saved[p.id] === 'UNAVAILABLE' && teams[p.id] !== 'UNAVAILABLE').map((p) => p.name);
+  const confirmSave = [
+    overridden.length ? `Gelemeyeceğini bildiren oyuncunun durumu değiştirilecek: ${overridden.join(', ')}.` : '',
+    completed ? 'Tamamlanmış maçın kadrosu düzeltilecek ve istatistikler yeniden hesaplanacak.' : '',
+  ].filter(Boolean);
 
   return (
     <>
@@ -155,18 +165,21 @@ export function MatchTools({ matchId, completed, cancelled, started, result, pla
         <Form
           action={saveRoster}
           className="space-y-3"
-          confirm={completed ? 'Tamamlanmış maçın kadrosu düzeltilecek ve istatistikler yeniden hesaplanacak. Emin misiniz?' : undefined}
+          confirm={confirmSave.length ? `${confirmSave.join(' ')} Emin misiniz?` : undefined}
         >
           <input type="hidden" name="id" value={matchId} />
+          <input type="hidden" name="version" value={version} />
           {completed && <input type="hidden" name="correction" value="1" />}
-          <div className="grid grid-cols-3 gap-2 text-center text-sm font-semibold">
+          <div className="grid grid-cols-2 gap-2 text-center text-sm font-semibold sm:grid-cols-4">
             <span className="rounded-xl bg-blue-600 py-2 text-white tabular-nums">Mavi {count('BLUE')}/7</span>
             <span className="rounded-xl bg-orange-600 py-2 text-white tabular-nums">Turuncu {count('ORANGE')}/7</span>
             <span className="rounded-xl bg-gray-700 py-2 text-white tabular-nums">Yedek {count('SUBSTITUTE')}</span>
+            <span className="rounded-xl bg-red-100 py-2 text-red-800 tabular-nums">Gelemeyecek {count('UNAVAILABLE')}</span>
           </div>
           <input type="search" aria-label="Oyuncu ara" placeholder="Oyuncu ara…" value={query} onChange={(e) => setQuery(e.target.value)} className="input" />
           {GROUPS.map(([group, title, style]) => {
             const members = players.filter((p) => (teams[p.id] ?? '') === group);
+            const empty = (group === 'BLUE' || group === 'ORANGE') && !cancelled ? 7 - members.length : 0;
             return (
               <fieldset key={group} className={`rounded-xl border-l-4 px-3 py-2 ${style}`}>
                 <legend className="sr-only">{title}</legend>
@@ -174,19 +187,20 @@ export function MatchTools({ matchId, completed, cancelled, started, result, pla
                   <span>{title}</span>
                   <span className="tabular-nums">{group === 'BLUE' || group === 'ORANGE' ? `${members.length}/7` : members.length}</span>
                 </p>
+                {empty > 0 && <p className="my-1 rounded-lg bg-amber-50 px-2 py-1 text-xs font-medium text-amber-800">{empty} boş yer</p>}
                 {members.length === 0 && <p className="py-1 text-xs text-gray-500">Oyuncu yok.</p>}
                 <ul className="divide-y divide-black/5">
                   {members.map((p) => (
                     <li key={p.id} className={`py-2 ${p.name.toLocaleLowerCase('tr').includes(q) ? '' : 'hidden'}`}>
                       <div className="mb-1 break-words text-sm font-medium text-gray-900">{p.name}</div>
-                      <div className="grid grid-cols-4 gap-1" role="radiogroup" aria-label={`${p.name} için liste`}>
+                      <div className="grid grid-cols-[1.75rem_repeat(4,minmax(0,1fr))] gap-0.5 sm:grid-cols-5 sm:gap-1" role="radiogroup" aria-label={`${p.name} için liste`}>
                         {OPTIONS.map(([value, label, color]) => {
                           const checked = (teams[p.id] ?? '') === value;
                           const full = (value === 'BLUE' || value === 'ORANGE') && !checked && count(value) >= 7;
                           return (
                             <label
                               key={value}
-                              className={`flex min-h-10 cursor-pointer items-center justify-center rounded-lg text-xs font-medium has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-1 has-[:focus-visible]:outline-gray-900 ${
+                              className={`flex min-h-10 cursor-pointer items-center justify-center rounded-lg text-[11px] font-medium tracking-tight sm:text-xs sm:tracking-normal has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-1 has-[:focus-visible]:outline-gray-900 ${
                                 checked ? `${color} text-white` : 'bg-white text-gray-700 ring-1 ring-gray-200'
                               } ${full ? 'cursor-not-allowed opacity-40' : ''}`}
                             >

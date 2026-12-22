@@ -1,15 +1,20 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
+import { setAttendance } from '@/app/actions';
+import { Form } from '@/components/client';
 import { ResultText, StatusBadge, TeamList } from '@/components/ui';
 import { getMatch, teamNames } from '@/lib/queries';
 import { requireViewer } from '@/lib/session';
-import { formatDay, formatTime, formatWeekday } from '@/lib/utils';
+import { formatDay, formatTime, formatWeekday, hasStarted, TEAM_TEXT, type Team } from '@/lib/utils';
 
 export default async function MatchPage({ params }: PageProps<'/mac/[id]'>) {
-  await requireViewer();
+  const { playerId } = await requireViewer();
   const match = await getMatch(Number((await params).id));
   if (!match) notFound();
   const rows = match.match_players;
+  const mine = rows.find((r) => r.player_id === playerId)?.team;
+  // Buton yalnızca değiştirilebilir durumda gösterilir; asıl kontrol veritabanındadır (set_attendance).
+  const editable = match.status === 'SCHEDULED' && !hasStarted(match.match_date);
 
   return (
     <>
@@ -33,11 +38,52 @@ export default async function MatchPage({ params }: PageProps<'/mac/[id]'>) {
         )}
         {match.status === 'CANCELLED' && <p className="rounded-xl bg-red-50 px-3 py-2 font-semibold text-red-700">Bu maç iptal edildi.</p>}
       </section>
+      {mine && <Attendance matchId={match.id} team={mine} editable={editable} />}
       <div className="grid gap-4 sm:grid-cols-2">
         <TeamList title="Mavi Takım" names={teamNames(rows, 'BLUE')} color="blue" max={7} />
         <TeamList title="Turuncu Takım" names={teamNames(rows, 'ORANGE')} color="orange" max={7} />
       </div>
       <TeamList title="Yedekler" names={teamNames(rows, 'SUBSTITUTE')} color="gray" />
+      {teamNames(rows, 'UNAVAILABLE').length > 0 && <TeamList title="Gelemeyecekler" names={teamNames(rows, 'UNAVAILABLE')} color="red" />}
     </>
+  );
+}
+
+const MINE_STYLE: Record<Team, string> = {
+  BLUE: 'bg-blue-600 text-white',
+  ORANGE: 'bg-orange-600 text-white',
+  SUBSTITUTE: 'bg-gray-700 text-white',
+  UNAVAILABLE: 'bg-red-100 text-red-800',
+};
+
+/** Oyuncunun bu maçtaki durumu ve katılım bildirimi. */
+function Attendance({ matchId, team, editable }: { matchId: number; team: Team; editable: boolean }) {
+  const away = team === 'UNAVAILABLE';
+  return (
+    <section className="card space-y-3" aria-labelledby="durumum">
+      <p className="flex flex-wrap items-center justify-between gap-2">
+        <span id="durumum" className="font-semibold">
+          Bu maçtaki durumun
+        </span>
+        <span className={`rounded-full px-3 py-1 text-sm font-bold ${MINE_STYLE[team]}`}>{TEAM_TEXT[team]}</span>
+      </p>
+      {editable ? (
+        <Form
+          action={setAttendance}
+          confirm={away ? 'Bu maça tekrar katılabileceğini bildirmek istediğine emin misin? Yedek listesine ekleneceksin.' : 'Bu maça katılamayacağını bildirmek istediğine emin misin?'}
+          className="space-y-2"
+        >
+          <input type="hidden" name="id" value={matchId} />
+          <input type="hidden" name="available" value={away ? '1' : '0'} />
+          {away ? (
+            <button className="btn w-full">Tekrar katılabilirim</button>
+          ) : (
+            <button className="btn w-full bg-red-700 hover:bg-red-800">Bu maça gelemeyeceğim</button>
+          )}
+        </Form>
+      ) : (
+        <p className="text-sm text-gray-500">Bu maç için katılım durumu artık değiştirilemez.</p>
+      )}
+    </section>
   );
 }
