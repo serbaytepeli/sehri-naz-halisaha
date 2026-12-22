@@ -127,10 +127,27 @@ test('WhatsApp paylaşımı: canlı alan adı sabit, otomatik açma yok, kopyala
   assert.match(client, /onClick=\{\(\) => \{\s*\/\/[^\n]*\n\s*const tab = window\.open\('', '_blank'\);\s*if \(tab\) tab\.opener = null;/);
   assert.ok(!/useEffect|\.click\(\)|window\.location|location\.(assign|replace)/.test(client));
   assert.match(client, /href=\{whatsappUrl\(text!\)\}\s*target="_blank"\s*rel="noopener noreferrer"/);
-  assert.match(client, /await navigator\.clipboard\.writeText\(msg\);[\s\S]*?catch \{\s*setNote\(\{ ok: false, msg: 'Mesaj kopyalanamadı/);
+  // Pano (PR #6): kopyalama tıklama içinde, hiçbir await'ten önce, tek ortak yardımcıyla başlar (Safari/WebKit
+  // kullanıcı etkinleştirmesi). İstemci panoya doğrudan yazmaz; başarı yalnızca "copied" sonucunda bildirilir.
+  assert.ok(!/navigator\.clipboard|execCommand/.test(client), 'pano yalnızca lib/clipboard.ts üzerinden');
+  const copyFn = client.slice(client.indexOf('const copy = ('), client.indexOf('\n  };', client.indexOf('const copy = (')));
+  assert.match(copyFn, /^const copy = \([^)]*\) => \{\s*const result = copyMessage\(/, 'copyMessage ilk ifade (senkron)');
+  assert.match(client, /onClick=\{\(\) => copy\(load \? source\(\) : text!\)\}/, 'Mesajı Kopyala: sunucu isteği ve pano aynı tıklamada başlar');
+  assert.match(client, /onClick=\{\(\) => copy\(prepared\.text, true\)\}>\s*Hazırlanan Mesajı Kopyala/, 'tekrar dene: hazırlanan metin yeni tıklamada');
+  assert.match(copyFn, /r\.status === 'copied'\s*\? \{ tone: 'ok', msg: '✓ Mesaj panoya kopyalandı\.' \}/);
+  assert.match(copyFn, /if \(r\.status === 'prepare-failed'\) \{\s*setPrepared\(null\);/, 'sunucu hatası: eski mesaj tutulmaz');
+  assert.ok(!/await/.test(copyFn.slice(0, copyFn.indexOf('copyMessage('))));
+  // Kadro mesajı kayıt değiştiyse (currentKey) tekrar kullanılmaz.
+  assert.match(client, /const stale = !!load && isStaleRoster\(prepared\?\.key, currentKey\);/);
+  assert.match(client, /\{prepared && !stale && \(/);
+  assert.match(client, /load=\{\(\) => shareRoster\(matchId\)\} currentKey=\{String\(version\)\}/);
+  // Ağ hatası tarayıcının İngilizce mesajıyla değil, Türkçe ve pano hatasından ayrı gösterilir.
+  assert.match(client, /\(\) => \{\s*throw new Error\('Sunucuya ulaşılamadı\. Bağlantını kontrol edip tekrar dene\.'\);/);
+  const clip = readFileSync(new URL('../lib/clipboard.ts', import.meta.url), 'utf8');
+  assert.match(clip, /clip\.write\(\[new env\.ClipboardItem\(\{ 'text\/plain': blob \}\)\]\)/);
   assert.match(client, /WhatsApp açıldığında halısaha grubunu seçerek mesajı gönderebilirsin\./);
   // Admin kadro paylaşımı kaydedilmemiş değişiklikte, başarısız kayıttan sonra, iptal/başlamış/tamamlanmış maçta gösterilmez.
-  assert.match(client, /\{!dirty && !saveFailed && !completed && !cancelled && !started && \(\s*<ShareBox label="Kadroları WhatsApp'ta Paylaş" load=\{\(\) => shareRoster\(matchId\)\} \/>/);
+  assert.match(client, /\{!dirty && !saveFailed && !completed && !cancelled && !started && \(\s*<ShareBox label="Kadroları WhatsApp'ta Paylaş" load=\{\(\) => shareRoster\(matchId\)\} currentKey=\{String\(version\)\} \/>/);
   assert.match(client, /const r = await saveRoster\(state, fd\);\s*setSaveFailed\(!!r\?\.error\);/);
   assert.match(client, /canShare\(state\.share, shareKey\)/);
 });

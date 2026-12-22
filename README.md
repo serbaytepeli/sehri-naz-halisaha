@@ -275,15 +275,65 @@ Oyuncu, maç detay sayfasında bu maçtaki durumunu görür: **Mavi Takım**, **
 **Kadro mesajı otomatik seçilir** (en son kayıtlı kadroya göre):
 
 - İki takım da **7/7** ise **KADROLAR HAZIR!** mesajı: iki takımın oyuncu adları, varsa yedekler, tarih, saat ve maç bağlantısı.
-- En az bir takım eksikse kısa **EKSİK OYUNCU DUYURUSU**: isim listesi olmadan her takımın sayısı (`Mavi Takım: 5/7`), takım tamamsa "✅ Kadro tamamlandı.", eksikse "X kişilik boş yer var." ve "⚠️ Toplam N oyuncuya daha ihtiyacımız var." Eksik sayısı = 7 − kayıtlı takım oyuncusu. Yedekler ve gelemeyecekler takım kapasitesine sayılmaz; yedekler otomatik takıma alınmaz.
+- En az bir takım eksikse **EKSİK OYUNCU DUYURUSU**: her takım için başlık ve sayı (`🔵 *MAVİ TAKIM (6/7)*`), ardından her zaman **7 numaralı yer**: önce kayıtlı oyuncular, kalan yerler `❌ BOŞ`. Takımın altında tamamsa "✅ Kadro tamamlandı.", eksikse "⚠️ X kişilik boş yer var."; varsa **YEDEKLER** listesi; en sonda "⚠️ *Toplam N oyuncuya daha ihtiyacımız var.*", çağrı metni ve maç bağlantısı. Eksik sayısı = 7 − kayıtlı takım oyuncusu (Mavi ve Turuncu ayrı), toplam = ikisinin toplamı. Yedekler ve gelemeyecekler takım kapasitesine sayılmaz; yedekler otomatik takıma alınmaz; gelemeyecekler mesaja girmez. Başlıklar WhatsApp kalın (`*...*`) biçimindedir, isimler düz metindir.
+
+Örnek (Mavi 6/7, Turuncu 7/7, 1 yedek; isimler örnektir):
+
+```
+⚽ *ŞEHRİ NAZ HALISAHA GRUBU*
+
+📢 *EKSİK OYUNCU DUYURUSU*
+
+📅 23 Aralık Çarşamba
+🕙 22.00
+
+🔵 *MAVİ TAKIM (6/7)*
+
+1. Ahmet Yılmaz
+2. Ali Demir
+3. Serkan Kaya
+4. Murat Çelik
+5. Emre Aydın
+6. Can Özkan
+7. ❌ BOŞ
+
+⚠️ 1 kişilik boş yer var.
+
+🟠 *TURUNCU TAKIM (7/7)*
+
+1. Mustafa Yıldız
+…
+7. Tolga Doğan
+
+✅ Kadro tamamlandı.
+
+👥 *YEDEKLER*
+
+- Örnek Yedek
+
+⚠️ *Toplam 1 oyuncuya daha ihtiyacımız var.*
+
+Katılmak isteyenler gruptan iletişime geçebilir.
+
+Güncel kadroları görüntüle:
+https://sehri-naz-halisaha.vercel.app/mac/1
+```
 - Kadro mesajı **düğmeye basıldığı anda** sunucuda, veritabanındaki en son kayıtlı kadrodan üretilir. Sayfa açıkken bir oyuncu "gelemeyeceğim" dediyse veya diğer admin kadroyu değiştirdiyse mesaj güncel kadroyu yazar. Bu okuma kadroyu değiştirmez ve yalnızca admin oturumuyla çalışır.
 
 - Düğmeye basınca WhatsApp (telefonda uygulama, bilgisayarda WhatsApp Web/Desktop) hazır mesajla açılır. **Halısaha grubunu siz seçer ve gönderirsiniz.** Site mesaj göndermez, grubu seçemez ve mesajın gönderildiğini bilemez. WhatsApp hiçbir zaman kendiliğinden açılmaz.
-- **Mesajı Kopyala** mesajı panoya kopyalar. Tarayıcı izin vermezse hata yazar ve mesaj metni elle kopyalanabilecek şekilde açılır (**Mesajı göster**).
+- **Mesajı Kopyala** mesajı panoya kopyalar (ayrıntılar aşağıda, "Panoya kopyalama"). WhatsApp düğmesi, kopyalama ve **Mesajı göster** önizlemesi aynı hazırlanan metni kullanır.
 - Mesaj tarayıcıdaki formdan değil, veritabanından okunan **kayıtlı** veriden sunucuda hazırlanır (katılım ve sonuç: işlemden hemen sonra; kadro: düğmeye basıldığı anda). Tarih ve saat İstanbul saatine göredir. Bağlantı her zaman canlı adresi (`https://sehri-naz-halisaha.vercel.app/mac/<id>`) gösterir.
 - Mesajlarda yalnızca ad soyad, tarih, saat, takım sayıları, takım listeleri, sonuç ve maç bağlantısı bulunur. Telefon numarası veya başka kişisel bilgi yoktur. İsimlerdeki WhatsApp biçimlendirme karakterleri (`* _ ~` ve ters tırnak) ve satır sonları temizlenir.
 - Paylaşım kutusu şu durumlarda **çıkmaz veya kaybolur:** işlem başarısız olduysa; oyuncu zaten "gelemeyecek" iken tekrar bildirdiyse (yeni bir değişiklik yok); **Tekrar katılabilirim** için; sayfa yenilendiğinde katılım kaydı veya sonuç bu arada değiştiyse. Kadro paylaşımı ayrıca kaydedilmemiş kadro değişikliği varken, son kadro kaydı başarısız olduysa ve iptal edilmiş, başlamış veya tamamlanmış maçta görünmez; sayfa açıkken maç başladıysa sunucu reddeder. Böylece eski bilgi paylaşılmaz.
 - Gelemeyecekler kadro mesajlarına girmez. Yedek yoksa Yedekler bölümü yazılmaz. Yedekteki bir oyuncunun "gelemeyeceğim" mesajında takımda boş yer yazmaz. Sonuç mesajında skor yoktur (yalnızca kazanan veya beraberlik).
+
+**Panoya kopyalama (Safari dahil):**
+
+- Tarayıcılar panoya yazmayı yalnızca kullanıcının tıklamasından sonraki kısa bir süre içinde kabul eder. Kadro mesajı tıklamadan sonra sunucudan geldiği için kopyalama, tıklama anında **mesaj gelmeden önce** başlatılır: destekleyen tarayıcılarda (Safari/iOS Safari, Chrome, Edge, Android Chrome) `navigator.clipboard.write()` ile, içeriği sunucu yanıtını bekleyen bir `ClipboardItem` verilir. Bu yoksa veya reddedilirse metin gelince `writeText` denenir; Clipboard API hiç yoksa eski `execCommand('copy')` yöntemi kullanılır. Kod: `lib/clipboard.ts`.
+- **"✓ Mesaj panoya kopyalandı."** yalnızca kopyalama gerçekten başarılı olduysa yazılır. Tarayıcı yanıt vermezse 5 saniye sonra başarısız sayılır.
+- Mesaj hazırlandı ama panoya yazılamadıysa: "Mesaj hazırlandı ancak panoya otomatik kopyalanamadı." uyarısı, hazırlanan metin seçilebilir bir kutuda (tıklayınca tamamı seçilir, hazırlandığı saat yazar) ve **Hazırlanan Mesajı Kopyala** düğmesi çıkar. Bu düğme aynı metni yeni bir tıklamayla, sunucuya gitmeden doğrudan kopyalar. Yine olmazsa metin elle kopyalanabilir.
+- Sunucu mesajı hazırlayamadıysa (ör. sayfa açıkken maç başladı, oturum düştü, bağlantı yok) bu pano hatasından ayrı olarak "Mesaj hazırlanamadı: …" yazılır ve önceki mesaj saklanmaz.
+- Kadro hazırlandıktan sonra sayfadaki kadro değiştiyse (kayıt sürümü farklı) eski mesaj gösterilmez ve tekrar kopyalanmaz; "Kadro bu arada değişti…" yazar, düğmeye yeniden basmak güncel mesajı üretir.
 
 **Maliyetsiz mimari:** paylaşım yalnızca herkese açık `https://wa.me/?text=<mesaj>` bağlantısıyla yapılır. WhatsApp Business/Cloud API, Meta hesabı, resmi olmayan kütüphane, bot, zamanlanmış görev, kuyruk, yeni tablo, migration, ortam değişkeni veya npm paketi yoktur.
 
@@ -307,6 +357,7 @@ Oyuncu, maç detay sayfasında bu maçtaki durumunu görür: **Mavi Takım**, **
 9. **Eski ekran koruması:** admin panelini bir sekmede açın, başka cihazdan bir oyuncu olarak "gelemeyeceğim" deyin, sonra admin sekmesinde kadroyu kaydetmeyi deneyin. "Maç kadrosu başka bir kullanıcı tarafından güncellendi…" mesajı görünmeli ve ekran güncel kadroya dönmeli.
 
 10. **WhatsApp paylaşımı:** kadronuzdaki bir maçta "gelemeyeceğim" deyin; **WhatsApp'ta Paylaş** düğmesine basın, WhatsApp'ta mesajın ad soyadınızı, tarih/saati, takım sayılarını ve `https://sehri-naz-halisaha.vercel.app/mac/<id>` bağlantısını içerdiğini görün. Göndermek istemiyorsanız grubu seçmeden kapatın. Ardından **Tekrar katılabilirim** deyin (paylaşım kutusu çıkmamalı). Admin olarak eksik kadroda **Kadroları WhatsApp'ta Paylaş**'ın eksik oyuncu duyurusunu, 7/7 kadroda **KADROLAR HAZIR!** mesajını açtığını; sonuç girince **Maç Sonucunu WhatsApp'ta Paylaş** düğmesinin çıktığını ve **Mesajı Kopyala**'nın çalıştığını kontrol edin.
+11. **Panoya kopyalama (Safari, iPhone, Chrome, Android):** her cihazda admin olarak eksik kadroda **Mesajı Kopyala**'ya basın; "✓ Mesaj panoya kopyalandı." yazmalı ve WhatsApp'a yapıştırınca 7 numaralı yer, `❌ BOŞ` satırları ve kalın başlıklar görünmeli. "kopyalanamadı" uyarısı çıkarsa **Hazırlanan Mesajı Kopyala** ile tekrar deneyin; bu da olmazsa metni kutudan elle kopyalayın ve durumu (cihaz, tarayıcı, sürüm) not edin.
 
 ## 14. Ücretsiz planların bilinen sınırlamaları
 
