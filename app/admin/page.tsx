@@ -3,9 +3,9 @@ import { adminLogin, createMatch, saveRoster, setMatchStatus, setResult, toggleP
 import { Form, MatchTools } from '@/components/client';
 import { ResultText, StatusBadge } from '@/components/ui';
 import { db, must } from '@/lib/db';
-import { fullName, getCopySource, getMatch } from '@/lib/queries';
+import { getCopySource, getMatch } from '@/lib/queries';
 import { getViewer } from '@/lib/session';
-import { formatDate, formatDay, formatTime, fromLocalInput, hasStarted, nextWednesday, toLocalInput, type Result, type Status, type Team } from '@/lib/utils';
+import { formatDate, formatDay, formatTime, fromLocalInput, fullName, hasStarted, nextWednesday, toLocalInput, type Result, type Status, type Team } from '@/lib/utils';
 
 type Player = { id: number; first_name: string; last_name: string; is_active: boolean };
 

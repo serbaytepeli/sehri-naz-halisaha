@@ -1,8 +1,7 @@
 import { EmptyState } from '@/components/ui';
 import { db, must } from '@/lib/db';
-import { fullName } from '@/lib/queries';
+import { fullName, rankPlayers, winRateText, type StatRow } from '@/lib/utils';
 import { requireViewer } from '@/lib/session';
-import { rankPlayers, winRateText, type StatRow } from '@/lib/utils';
 
 const MEDALS = ['🥇', '🥈', '🥉'];
 const COLUMNS = [

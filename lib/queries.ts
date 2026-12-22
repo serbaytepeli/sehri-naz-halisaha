@@ -1,8 +1,7 @@
 import { db, must } from '@/lib/db';
-import { splitMatches, type Result, type Status, type Team } from '@/lib/utils';
+import { splitMatches, type Result, type RosterRow, type Status, type Team } from '@/lib/utils';
 
 export type MatchRow = { id: number; match_date: string; status: Status; result: Result | null; match_players: { team: Team }[] };
-export type RosterRow = { team: Team; player_id: number; players: { first_name: string; last_name: string } };
 
 export async function listMatches() {
   const all: MatchRow[] = must(await db().from('matches').select('id, match_date, status, result, match_players(team)'));
@@ -43,15 +42,3 @@ export async function getCopySource(beforeIso: string) {
   const count = (t: Team) => copied.filter((r) => r.team === t).length;
   return { id: source.id, date: source.match_date, version: source.roster_version, players, blue: count('BLUE'), orange: count('ORANGE'), subs: count('SUBSTITUTE'), total: copied.length };
 }
-
-export const fullName = (p: { first_name: string; last_name: string }) => `${p.first_name} ${p.last_name}`;
-
-/** Takımdaki oyuncu adları, alfabetik. */
-export function teamNames(rows: RosterRow[], team: Team): string[] {
-  return rows
-    .filter((r) => r.team === team)
-    .map((r) => fullName(r.players))
-    .sort((a, b) => a.localeCompare(b, 'tr'));
-}
-
-export const teamCount = (m: { match_players: { team: Team }[] }, team: Team) => m.match_players.filter((r) => r.team === team).length;

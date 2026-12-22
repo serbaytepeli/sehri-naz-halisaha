@@ -7,6 +7,8 @@ Her çarşamba 22.00'de oynanan 7'ye 7 halısaha maçlarını yönetmek için ba
 - **Oyuncular:** ad, soyad ve telefon numarasıyla kayıt olur veya giriş yapar. Gelecek maçı, takımları, geçmiş maçları ve liderlik tablosunu görür. Kadrosunda olduğu, henüz başlamamış maç için **"Bu maça gelemeyeceğim"** diyebilir ve bunu geri alabilir.
 - **Admin:** maç oluşturur (isterse önceki maçın kadrosunu kopyalayarak), tarihini değiştirir, takımları, yedekleri ve gelemeyecekleri belirler, maçı iptal eder veya tekrar planlar, sonucu girer veya düzeltir, oyuncuları aktif ya da pasif yapar.
 
+- **WhatsApp paylaşımı:** katılım bildirimi, tamamlanan kadro ve maç sonucu için hazır mesajı WhatsApp'ta tek tıkla paylaşma (bkz. 12.2). Mesajı gönderen kullanıcıdır; otomatik gönderim yoktur.
+
 İstatistikler ayrı sayaçlarda tutulmaz. Tamamlanan maçlardan her seferinde yeniden hesaplanır, bu yüzden sonuç düzeltildiğinde liderlik tablosu kendiliğinden doğru olur.
 
 ## 2. Kullanılan teknolojiler
@@ -21,7 +23,7 @@ Proje yapısı:
 ```
 app/                 Sayfalar ve server action'lar (app/actions.ts)
 components/          Arayüz bileşenleri
-lib/                 Yardımcılar (oturum, veritabanı, tarih/telefon işlemleri)
+lib/                 Yardımcılar (oturum, veritabanı, tarih/telefon işlemleri, WhatsApp mesajları: lib/share.ts)
 supabase/migrations/ SQL migration dosyası
 tests/               Otomatik testler
 scripts/             Admin şifre hash'i üretme aracı
@@ -260,6 +262,27 @@ Oyuncu, maç detay sayfasında bu maçtaki durumunu görür: **Mavi Takım**, **
 - Yalnızca kendi durumunu değiştirebilir. Oyuncu kimliği sunucudaki imzalı oturumdan alınır. Kadroda olmayan oyuncu, iptal edilen, tamamlanan veya başlamış maçlarda değişiklik yapılamaz; bu kurallar veritabanında da uygulanır.
 - Gelemeyecek oyuncular takım sınırına ve yedek sayısına dahil değildir, maç istatistiği almaz. Bildirim yalnızca o maçı etkiler; oyuncunun aktif/pasif durumunu değiştirmez.
 
+### 12.2. WhatsApp'ta paylaşma
+
+Üç durumda, işlem başarıyla kaydedildikten hemen sonra ilgili düğmenin altında yeşil bir paylaşım kutusu çıkar:
+
+| Durum | Kim | Düğme |
+| --- | --- | --- |
+| Oyuncu **Bu maça gelemeyeceğim** dedi | Oyuncunun kendisi | **WhatsApp'ta Paylaş** |
+| Planlanmış, başlamamış maçın kadrosu iki takım **7/7** olacak şekilde kaydedildi | Admin | **Kadroları WhatsApp'ta Paylaş** |
+| Maç sonucu girildi veya düzeltildi | Admin | **Maç Sonucunu WhatsApp'ta Paylaş** |
+
+- Düğmeye basınca WhatsApp (telefonda uygulama, bilgisayarda WhatsApp Web/Desktop) hazır mesajla açılır. **Halısaha grubunu siz seçer ve gönderirsiniz.** Site mesaj göndermez, grubu seçemez ve mesajın gönderildiğini bilemez. WhatsApp hiçbir zaman kendiliğinden açılmaz.
+- **Mesajı Kopyala** mesajı panoya kopyalar. Tarayıcı izin vermezse hata yazar ve mesaj metni elle kopyalanabilecek şekilde açılır (**Mesajı göster**).
+- Mesaj tarayıcıdaki formdan değil, işlemden hemen sonra veritabanından okunan **kayıtlı** veriden sunucuda hazırlanır. Tarih ve saat İstanbul saatine göredir. Bağlantı her zaman canlı adresi (`https://sehri-naz-halisaha.vercel.app/mac/<id>`) gösterir.
+- Mesajlarda yalnızca ad soyad, tarih, saat, takım sayıları, takım listeleri, sonuç ve maç bağlantısı bulunur. Telefon numarası veya başka kişisel bilgi yoktur. İsimlerdeki WhatsApp biçimlendirme karakterleri (`* _ ~` ve ters tırnak) ve satır sonları temizlenir.
+- Paylaşım kutusu şu durumlarda **çıkmaz veya kaybolur:** işlem başarısız olduysa; oyuncu zaten "gelemeyecek" iken tekrar bildirdiyse (yeni bir değişiklik yok); **Tekrar katılabilirim** için; kadro 7/7 değilse, maç iptal edildiyse, başladıysa veya tamamlandıysa; kadroda kaydedilmemiş değişiklik varsa; sayfa yenilendiğinde kadro veya sonuç bu arada (ör. diğer admin tarafından) değiştiyse. Böylece eski bilgi paylaşılmaz.
+- Gelemeyecekler kadro mesajına girmez. Yedek yoksa Yedekler bölümü yazılmaz. Yedekteki bir oyuncunun "gelemeyeceğim" mesajında takımda boş yer yazmaz. Sonuç mesajında skor yoktur (yalnızca kazanan veya beraberlik).
+
+**Maliyetsiz mimari:** paylaşım yalnızca herkese açık `https://wa.me/?text=<mesaj>` bağlantısıyla yapılır. WhatsApp Business/Cloud API, Meta hesabı, resmi olmayan kütüphane, bot, zamanlanmış görev, kuyruk, yeni tablo, migration, ortam değişkeni veya npm paketi yoktur.
+
+**Sınırlamalar:** gönderim kullanıcının elindedir ve doğrulanamaz. Diğer adminin değişikliği açık sayfaya, sayfa sunucudan yenilendiğinde (başka bir işlem veya yenileme) yansır; o ana kadar görünen mesaj, kaydedildiği andaki doğru kadroyu içerir. WhatsApp'ın yüklü olmadığı bilgisayarda wa.me sayfası WhatsApp Web'e yönlendirir. Çok uzun mesajlar bazı tarayıcılarda bağlantı uzunluğu sınırına takılabilir; bu projedeki mesajlar (en fazla ~30 isim) bu sınırın çok altındadır.
+
 ## 13. Canlı ortam doğrulama adımları
 
 1. Siteyi telefondan açın. Giriş ekranı gelmeli.
@@ -277,11 +300,13 @@ Oyuncu, maç detay sayfasında bu maçtaki durumunu görür: **Mavi Takım**, **
 8. **Katılım:** kadroda olduğunuz gelecek maçın detayında **Bu maça gelemeyeceğim** deyin. Takım sayısı bir düşmeli, adınız **Gelemeyecekler** altında görünmeli. **Tekrar katılabilirim** ile **Yedek** listesine geçtiğinizi görün. Admin panelinde dört bölümün sayıları aynı olmalı.
 9. **Eski ekran koruması:** admin panelini bir sekmede açın, başka cihazdan bir oyuncu olarak "gelemeyeceğim" deyin, sonra admin sekmesinde kadroyu kaydetmeyi deneyin. "Maç kadrosu başka bir kullanıcı tarafından güncellendi…" mesajı görünmeli ve ekran güncel kadroya dönmeli.
 
+10. **WhatsApp paylaşımı:** kadronuzdaki bir maçta "gelemeyeceğim" deyin; **WhatsApp'ta Paylaş** düğmesine basın, WhatsApp'ta mesajın ad soyadınızı, tarih/saati, takım sayılarını ve `https://sehri-naz-halisaha.vercel.app/mac/<id>` bağlantısını içerdiğini görün. Göndermek istemiyorsanız grubu seçmeden kapatın. Ardından **Tekrar katılabilirim** deyin (paylaşım kutusu çıkmamalı). Admin olarak 7/7 kadroyu kaydedince **Kadroları WhatsApp'ta Paylaş**, sonuç girince **Maç Sonucunu WhatsApp'ta Paylaş** düğmesinin çıktığını ve **Mesajı Kopyala**'nın çalıştığını kontrol edin.
+
 ## 14. Ücretsiz planların bilinen sınırlamaları
 
 - **Supabase Free:** 500 MB veritabanı (bu proje için fazlasıyla yeterli). **7 gün boyunca hiç istek gelmezse proje duraklatılır.** Site her hafta kullanıldığı için bu genelde olmaz. Uzun bir aradan sonra Supabase Dashboard'dan **Restore project** ile tekrar başlatın. Free planda otomatik yedek indirme yoktur. İsterseniz ara sıra Table Editor'dan CSV dışa aktarın.
 - **Vercel Hobby:** yalnızca ticari olmayan kullanım içindir (bu proje uygun). Fonksiyon süresi ve aylık kullanım limitleri bu ölçek için yeterlidir.
-- Bu projede cron job, ücretli eklenti veya özel domain kullanılmaz. Aylık maliyet 0 TL'dir.
+- Bu projede cron job, ücretli eklenti veya özel domain kullanılmaz. WhatsApp paylaşımı ücretsiz `wa.me` bağlantısıyla yapılır (API veya Meta hesabı yok). Aylık maliyet 0 TL'dir.
 
 ## 15. Normal oyuncuların şifresiz girişindeki güvenlik sınırlaması
 

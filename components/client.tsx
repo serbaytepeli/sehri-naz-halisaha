@@ -5,12 +5,32 @@ import { usePathname } from 'next/navigation';
 import { startTransition, useActionState, useState, type ReactNode } from 'react';
 import type { State } from '@/app/actions';
 import { BallIcon, ResultText, SettingsIcon, TrophyIcon, UserIcon } from '@/components/ui';
+import { canShare, whatsappUrl } from '@/lib/share';
 import { resultBlockReason, rosterChanged, type Result, type Roster, type Team } from '@/lib/utils';
 
 type Action = (state: State, fd: FormData) => Promise<State>;
 
-/** Server action formu: bekleme durumunda tekrar gönderimi engeller, hata/başarı mesajı ve isteğe bağlı onay gösterir. */
-export function Form({ action, children, confirm, className }: { action: Action; children: ReactNode; confirm?: string; className?: string }) {
+/**
+ * Server action formu: bekleme durumunda tekrar gönderimi engeller, hata/başarı mesajı ve isteğe bağlı onay gösterir.
+ * share/shareKey: işlem başarılıysa sunucunun ürettiği WhatsApp mesajı, yalnızca mesajın dayandığı kayıt
+ * (state.share.key) sayfadaki güncel kayıtla (shareKey) aynıysa gösterilir. Kayıt değişince veya kaydedilmemiş
+ * değişiklik varken (shareKey verilmez) paylaşım düğmesi kaybolur; eski bilgi paylaşılmaz.
+ */
+export function Form({
+  action,
+  children,
+  confirm,
+  className,
+  share,
+  shareKey,
+}: {
+  action: Action;
+  children: ReactNode;
+  confirm?: string;
+  className?: string;
+  share?: string;
+  shareKey?: string;
+}) {
   const [state, formAction, pending] = useActionState(action, null);
   return (
     <form
@@ -26,7 +46,7 @@ export function Form({ action, children, confirm, className }: { action: Action;
       <fieldset disabled={pending} className="contents">
         {children}
       </fieldset>
-      <p role="status" aria-live="polite" className="w-full text-sm empty:hidden">
+      <p role="status" aria-live="polite" className="col-span-full w-full text-sm empty:hidden">
         {pending ? (
           <span className="text-gray-500">İşleniyor…</span>
         ) : state?.error ? (
@@ -35,7 +55,52 @@ export function Form({ action, children, confirm, className }: { action: Action;
           <span className="font-medium text-green-700">✓ {state.ok}</span>
         ) : null}
       </p>
+      {!pending && share && state?.share && canShare(state.share, shareKey) && (
+        <ShareBox key={state.share.text} label={share} text={state.share.text} />
+      )}
     </form>
+  );
+}
+
+/** WhatsApp paylaşımı: yalnızca kullanıcı tıklayınca WhatsApp açılır; grup kullanıcı tarafından seçilir. Gönderim garanti edilmez. */
+function ShareBox({ label, text }: { label: string; text: string }) {
+  const [copied, setCopied] = useState<boolean | null>(null);
+  return (
+    <div className="col-span-full w-full space-y-2 rounded-xl border border-green-200 bg-green-50 p-3">
+      <div className="flex flex-col gap-2 sm:flex-row">
+        <a
+          href={whatsappUrl(text)}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex min-h-11 items-center justify-center rounded-xl bg-[#25D366] px-4 py-2 text-center text-sm font-semibold text-[#0b3d20] sm:flex-1 hover:bg-[#1ebe5b] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-green-800"
+        >
+          {label}
+        </a>
+        <button
+          type="button"
+          className="btn-light text-sm sm:shrink-0"
+          onClick={async () => {
+            try {
+              await navigator.clipboard.writeText(text);
+              setCopied(true);
+            } catch {
+              setCopied(false);
+            }
+          }}
+        >
+          Mesajı Kopyala
+        </button>
+      </div>
+      <p className="text-xs text-gray-600">WhatsApp açıldığında halısaha grubunu seçerek mesajı gönderebilirsin.</p>
+      <p role="status" aria-live="polite" className="text-xs empty:hidden">
+        {copied === true && <span className="font-medium text-green-700">Mesaj panoya kopyalandı.</span>}
+        {copied === false && <span className="font-medium text-red-600">Mesaj kopyalanamadı. Aşağıdaki metni seçip elle kopyalayabilirsin.</span>}
+      </p>
+      <details open={copied === false} className="text-xs text-gray-700">
+        <summary className="cursor-pointer select-none">Mesajı göster</summary>
+        <pre className="mt-2 whitespace-pre-wrap break-words rounded-lg bg-white p-2 font-sans">{text}</pre>
+      </details>
+    </div>
   );
 }
 
@@ -135,7 +200,13 @@ export function MatchTools({ matchId, version, completed, cancelled, started, re
               Kayıtlı sonuç: <ResultText result={result} />
             </p>
           )}
-          <Form action={setResult} confirm={completed ? 'Maç sonucu değiştirilecek. Emin misiniz?' : 'Sonuç kaydedilecek. Emin misiniz?'} className="grid grid-cols-3 gap-2">
+          <Form
+            action={setResult}
+            confirm={completed ? 'Maç sonucu değiştirilecek. Emin misiniz?' : 'Sonuç kaydedilecek. Emin misiniz?'}
+            className="grid grid-cols-3 gap-2"
+            share="Maç Sonucunu WhatsApp'ta Paylaş"
+            shareKey={result ?? undefined}
+          >
             <input type="hidden" name="id" value={matchId} />
             {(
               [
@@ -166,6 +237,9 @@ export function MatchTools({ matchId, version, completed, cancelled, started, re
           action={saveRoster}
           className="space-y-3"
           confirm={confirmSave.length ? `${confirmSave.join(' ')} Emin misiniz?` : undefined}
+          share="Kadroları WhatsApp'ta Paylaş"
+          // Kayıtlı ve hâlâ geçerli kadro: kaydedilmemiş değişiklik, iptal, başlama veya tamamlanma durumunda paylaşım gizlenir.
+          shareKey={dirty || completed || cancelled || started ? undefined : String(version)}
         >
           <input type="hidden" name="id" value={matchId} />
           <input type="hidden" name="version" value={version} />

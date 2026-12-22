@@ -3,6 +3,7 @@ export const TZ = 'Europe/Istanbul';
 export type Team = 'BLUE' | 'ORANGE' | 'SUBSTITUTE' | 'UNAVAILABLE';
 export type Result = 'BLUE' | 'ORANGE' | 'DRAW';
 export type Status = 'SCHEDULED' | 'CANCELLED' | 'COMPLETED';
+export type RosterRow = { team: Team; player_id: number; players: { first_name: string; last_name: string } };
 
 /** 05XX..., 5XX..., +905XX..., 905XX... girişlerini 5XXXXXXXXX biçimine çevirir. */
 export function normalizePhone(input: string): string | null {
@@ -156,3 +157,15 @@ export function parseIdList(v: unknown): number[] | null {
   if (ids.some((n) => !n) || new Set(ids).size !== ids.length) return null;
   return ids as number[];
 }
+
+export const fullName = (p: { first_name: string; last_name: string }) => `${p.first_name} ${p.last_name}`;
+
+/** Takımdaki oyuncu adları, alfabetik. */
+export function teamNames(rows: RosterRow[], team: Team): string[] {
+  return rows
+    .filter((r) => r.team === team)
+    .map((r) => fullName(r.players))
+    .sort((a, b) => a.localeCompare(b, 'tr'));
+}
+
+export const teamCount = (m: { match_players: { team: Team }[] }, team: Team) => m.match_players.filter((r) => r.team === team).length;

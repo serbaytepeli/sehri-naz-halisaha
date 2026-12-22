@@ -24,7 +24,7 @@ test('oyuncu admin işlemi yapamaz: tüm admin action\'ları sunucuda admin() ko
     assert.ok(!/db\(\)/.test(firstStatements), `${name} admin() kontrolünden önce veritabanına erişiyor`);
   }
   // admin() kapısı oturumdaki admin rolünü kontrol eder ve yetkisizse hiçbir işlem yapmadan döner.
-  assert.match(SOURCE, /if \(!\(await getViewer\(\)\)\.admin\) return \{ error: 'Bu işlem için admin girişi gerekir\.' \};\s*try \{\s*await fn\(\);/);
+  assert.match(SOURCE, /if \(!\(await getViewer\(\)\)\.admin\) return \{ error: 'Bu işlem için admin girişi gerekir\.' \};\s*try \{\s*const extra = await fn\(\);\s*return \{ ok, ...extra \};/);
 });
 
 test('service role anahtarı istemciye açılmaz', () => {
@@ -56,10 +56,13 @@ test('katılım bildirimi yalnızca oturumdaki oyuncu için yapılır; istemcide
   // Oturum kontrolü, veritabanına dokunmadan önce yapılır.
   assert.match(body, /const \{ playerId \} = await getViewer\(\);\s*if \(!playerId\) return \{ error: 'Bu işlem için oyuncu girişi gerekir\.' \};/);
   assert.ok(body.indexOf('if (!playerId)') < body.indexOf('db()'));
-  assert.match(body, /rpc\('set_attendance', \{ p_match: id\(fd\), p_player: playerId, p_available: available \}\)/);
+  assert.match(body, /const matchId = id\(fd\);/);
+  assert.match(body, /rpc\('set_attendance', \{ p_match: matchId, p_player: playerId, p_available: available \}\)/);
   // Formdan yalnızca maç id'si ve yön okunur.
   assert.deepEqual([...body.matchAll(/fd(?:, |\.get\()'(\w+)'/g)].map((m) => m[1]), ['available']);
-  assert.ok(!/player_id|playerId'|'player'/.test(body.replace(/p_player: playerId/, '')));
+  // Önceki liste de yalnızca oturumdaki oyuncu için okunur (paylaşımda tekrar bildirimi ayırt etmek için).
+  const rest = body.replace(/p_player: playerId/, '').replace(".eq('player_id', playerId)", '');
+  assert.ok(!/player_id|playerId'|'player'/.test(rest));
 });
 
 test('kadro kaydı ve kopyalamalı maç oluşturma sürüm bilgisiyle yapılır', () => {
@@ -82,4 +85,46 @@ test('sürüm, id, katılım yönü ve oyuncu listesi katı doğrulanır (eksik 
   // Eski gevşek dönüşümler kalmadı.
   assert.ok(!/Number\(fd\.get\(/.test(SOURCE));
   assert.ok(!/str\(fd, 'available'\)/.test(SOURCE));
+});
+
+test('WhatsApp paylaşımı: mesaj yalnızca başarılı işlemden sonra, kayıtlı veriden ve doğru yetkiyle üretilir', () => {
+  const body = (name: string) => {
+    const start = SOURCE.indexOf(`export async function ${name}(`);
+    const end = SOURCE.indexOf('\nexport ', start + 1);
+    return SOURCE.slice(start, end === -1 ? undefined : end);
+  };
+  // Admin paylaşımları admin() içinde, veritabanı işlemi başarıyla döndükten sonra güncel kayıttan üretilir.
+  for (const [name, rpc, build] of [['saveRoster', 'save_roster', 'rosterShare'], ['setResult', 'set_result', 'resultShare']]) {
+    const b = body(name);
+    assert.ok(b.includes('return admin('));
+    assert.ok(b.indexOf(`must(await db().rpc('${rpc}'`) < b.indexOf(`withShare(await getMatch(id(fd)), ${build})`), name);
+  }
+  // Oyuncu paylaşımı: yalnızca "gelemeyeceğim" yönünde, gerçek değişiklikte ve kendi kaydı için.
+  const att = body('setAttendance');
+  const share = att.indexOf('attendanceShare(');
+  assert.ok(att.indexOf("rpc('set_attendance'") < share);
+  assert.ok(att.indexOf('if (!available) {') < share && share < att.indexOf("return { ok: team === 'SUBSTITUTE'"), 'tekrar katılımda paylaşım yok');
+  assert.match(att, /if \(!before \|\| before\.team === 'UNAVAILABLE'\) return \{ ok \};/);
+  assert.match(att, /attendanceShare\(m, playerId, before\.team\)/);
+  // Paylaşım başka hiçbir action'da üretilmez; hata yanıtında share yok.
+  assert.equal([...SOURCE.matchAll(/withShare\(/g)].length, 3);
+  assert.match(SOURCE, /catch \(e\) \{\s*return \{ error: errorMessage\(e\) \};/);
+});
+
+test('WhatsApp paylaşımı: canlı alan adı sabit, otomatik açma yok, kopyalama hatası ele alınır, gizli bilgi yok', () => {
+  const share = readFileSync(new URL('../lib/share.ts', import.meta.url), 'utf8');
+  const client = readFileSync(new URL('../components/client.tsx', import.meta.url), 'utf8');
+  assert.ok(!/process\.env/.test(share), 'paylaşım bağlantısı ortam değişkenine bağlı değil');
+  assert.match(share, /export const SITE_URL = 'https:\/\/sehri-naz-halisaha\.vercel\.app';/);
+  assert.match(share, /`https:\/\/wa\.me\/\?text=\$\{encodeURIComponent\(text\)\}`/);
+  assert.equal([...share.matchAll(/encodeURIComponent/g)].length, 1, 'tek kodlama noktası');
+  assert.ok(!/phone|password|hash|token|secret/i.test(share.replace(/\/\/.*$|\/\*[\s\S]*?\*\/|^\s*\*.*$/gm, '')));
+  // WhatsApp yalnızca kullanıcının tıkladığı bağlantıyla açılır.
+  assert.ok(!/window\.open|location\.(href|assign|replace)|\.click\(\)/.test(client));
+  assert.match(client, /href=\{whatsappUrl\(text\)\}\s*target="_blank"\s*rel="noopener noreferrer"/);
+  assert.match(client, /await navigator\.clipboard\.writeText\(text\);[\s\S]*?catch \{\s*setCopied\(false\);/);
+  assert.match(client, /WhatsApp açıldığında halısaha grubunu seçerek mesajı gönderebilirsin\./);
+  // Admin kadro paylaşımı kaydedilmemiş değişiklikte, iptal/başlamış/tamamlanmış maçta gösterilmez.
+  assert.match(client, /shareKey=\{dirty \|\| completed \|\| cancelled \|\| started \? undefined : String\(version\)\}/);
+  assert.match(client, /canShare\(state\.share, shareKey\)/);
 });

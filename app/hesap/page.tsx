@@ -1,7 +1,7 @@
 import { logout, playerLogin } from '@/app/actions';
 import { Form } from '@/components/client';
 import { db, must } from '@/lib/db';
-import { fullName } from '@/lib/queries';
+import { fullName } from '@/lib/utils';
 import { getViewer } from '@/lib/session';
 
 export default async function AccountPage() {

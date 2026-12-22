@@ -1,8 +1,8 @@
 import Link from 'next/link';
 import { EmptyState, Jersey, MatchCard, Pitch, StatusBadge } from '@/components/ui';
-import { listMatches, teamCount, type MatchRow } from '@/lib/queries';
+import { listMatches, type MatchRow } from '@/lib/queries';
 import { requireViewer } from '@/lib/session';
-import { formatDay, formatTime, formatWeekday } from '@/lib/utils';
+import { formatDay, formatTime, formatWeekday, teamCount } from '@/lib/utils';
 
 export default async function HomePage() {
   await requireViewer();

@@ -4,10 +4,13 @@ import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { checkAdminLogin, type AdminRow } from '@/lib/crypto';
 import { db, errorMessage, must, UserError } from '@/lib/db';
+import { getMatch } from '@/lib/queries';
+import { attendanceShare, resultShare, rosterShare, type Share } from '@/lib/share';
 import { clearSessions, clientKey, getViewer, setSession } from '@/lib/session';
 import { fromLocalInput, normalizeName, normalizePhone, parseFlag, parseIdList, parseNonNegInt, type Team } from '@/lib/utils';
 
-export type State = { error?: string; ok?: string } | null;
+/** share: yalnızca başarılı işlemden sonra, işlemden hemen sonra okunan kayıtlı veriden üretilen WhatsApp mesajı (lib/share.ts). */
+export type State = { error?: string; ok?: string; share?: Share } | null;
 
 const str = (fd: FormData, key: string) => String(fd.get(key) ?? '');
 const id = (fd: FormData) => {
@@ -63,11 +66,11 @@ export async function logout() {
 }
 
 /** Her admin işlemi sunucu tarafında admin oturumu ile doğrulanır. */
-async function admin(ok: string, fn: () => Promise<unknown>): Promise<State> {
+async function admin(ok: string, fn: () => Promise<Omit<NonNullable<State>, 'error'> | void>): Promise<State> {
   if (!(await getViewer()).admin) return { error: 'Bu işlem için admin girişi gerekir.' };
   try {
-    await fn();
-    return { ok };
+    const extra = await fn();
+    return { ok, ...extra };
   } catch (e) {
     return { error: errorMessage(e) };
   } finally {
@@ -91,7 +94,7 @@ function int(fd: FormData, key: string): number {
 
 export async function createMatch(_: State, fd: FormData) {
   const copy = fd.get('copy') === '1';
-  return admin(copy ? 'Maç oluşturuldu, önceki maçın kadrosu kopyalandı.' : 'Maç oluşturuldu.', async () =>
+  return admin(copy ? 'Maç oluşturuldu, önceki maçın kadrosu kopyalandı.' : 'Maç oluşturuldu.', async () => {
     must(
       await db().rpc('create_match', {
         p_date: matchDate(fd),
@@ -99,8 +102,8 @@ export async function createMatch(_: State, fd: FormData) {
         p_source_version: copy ? int(fd, 'source_version') : null,
         p_source_players: copy ? sourcePlayers(fd) : null,
       }),
-    ),
-  );
+    );
+  });
 }
 
 /** Önizlemede gösterilen, kopyalanacak oyuncuların id listesi; veritabanı aynı listeyi doğrular. */
@@ -111,7 +114,9 @@ function sourcePlayers(fd: FormData): number[] {
 }
 
 export async function updateMatchDate(_: State, fd: FormData) {
-  return admin('Maç tarihi güncellendi.', async () => must(await db().from('matches').update({ match_date: matchDate(fd) }).eq('id', id(fd))));
+  return admin('Maç tarihi güncellendi.', async () => {
+    must(await db().from('matches').update({ match_date: matchDate(fd) }).eq('id', id(fd)));
+  });
 }
 
 export async function setMatchStatus(_: State, fd: FormData) {
@@ -142,6 +147,8 @@ export async function saveRoster(_: State, fd: FormData) {
         p_version: int(fd, 'version'),
       }),
     );
+    // Kaydedilen kadro paylaşılabilir durumdaysa (planlanmış, başlamamış, 7/7) mesaj güncel kayıttan üretilir.
+    return withShare(await getMatch(id(fd)), rosterShare);
   });
 }
 
@@ -150,11 +157,14 @@ export async function setResult(_: State, fd: FormData) {
     const result = str(fd, 'result');
     if (!['BLUE', 'ORANGE', 'DRAW'].includes(result)) throw new UserError('Geçersiz sonuç.');
     must(await db().rpc('set_result', { p_match: id(fd), p_result: result }));
+    return withShare(await getMatch(id(fd)), resultShare);
   });
 }
 
 export async function togglePlayer(_: State, fd: FormData) {
-  return admin('Oyuncu durumu güncellendi.', async () => must(await db().from('players').update({ is_active: str(fd, 'active') === '1' }).eq('id', id(fd))));
+  return admin('Oyuncu durumu güncellendi.', async () => {
+    must(await db().from('players').update({ is_active: str(fd, 'active') === '1' }).eq('id', id(fd)));
+  });
 }
 
 /**
@@ -167,12 +177,27 @@ export async function setAttendance(_: State, fd: FormData): Promise<State> {
   const available = parseFlag(fd.get('available'));
   if (available === null) return { error: 'Geçersiz işlem. Sayfayı yenileyip tekrar deneyin.' };
   try {
-    const team = must<Team>(await db().rpc('set_attendance', { p_match: id(fd), p_player: playerId, p_available: available }));
-    if (!available) return { ok: 'Katılamayacağın bildirildi. Yönetici kadroyu yeniden düzenleyebilir.' };
+    const matchId = id(fd);
+    // Önceki liste: paylaşım yalnızca durum gerçekten değiştiyse üretilir (tekrar gönderimde yeni olay yok).
+    const before = must<{ team: Team } | null>(
+      await db().from('match_players').select('team').eq('match_id', matchId).eq('player_id', playerId).maybeSingle(),
+    );
+    const team = must<Team>(await db().rpc('set_attendance', { p_match: matchId, p_player: playerId, p_available: available }));
+    if (!available) {
+      const ok = 'Katılamayacağın bildirildi. Yönetici kadroyu yeniden düzenleyebilir.';
+      if (!before || before.team === 'UNAVAILABLE') return { ok };
+      // Mesaj, kaydedilmiş güncel kadrodan üretilir.
+      return { ok, ...withShare(await getMatch(matchId), (m) => attendanceShare(m, playerId, before.team)) };
+    }
     return { ok: team === 'SUBSTITUTE' ? 'Katılım durumun güncellendi. Yedek listesine eklendin.' : 'Zaten kadrodasın.' };
   } catch (e) {
     return { error: errorMessage(e) };
   } finally {
     revalidatePath('/', 'layout');
   }
+}
+
+function withShare<M>(m: M | null, build: (m: M) => Share | null): { share?: Share } {
+  const share = m && build(m);
+  return share ? { share } : {};
 }
