@@ -2,7 +2,7 @@
 // Gerçek tarayıcı testleri (Chromium ve WebKitGTK) ayrıca yapıldı; bkz. PR açıklaması.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { copyMessage, startCopy, type ClipboardEnv } from '../lib/clipboard.ts';
+import { canShareNatively, copyMessage, shareNatively, startCopy, type ClipboardEnv } from '../lib/clipboard.ts';
 import { attendanceMessage, missingMessage, resultMessage, rosterMessage } from '../lib/share.ts';
 
 const DATE = '2026-12-23T19:00:00Z';
@@ -194,4 +194,53 @@ test('startCopy: hazır metinde API yoksa execCommand senkron; hiçbir yol yoksa
   const none = fakeEnv({ clipboard: false, exec: false });
   await assert.rejects(startCopy('x', none.env), /Pano bu tarayıcıda kullanılamıyor/);
   await assert.rejects(startCopy(later('x'), none.env), /Pano bu tarayıcıda kullanılamıyor/);
+});
+
+/* ---------------- PR #7: sistemin paylaşım menüsü (Web Share API), sahte navigator ---------------- */
+
+const shareEnv = (behaviour: 'ok' | 'abort' | 'denied' | 'throw', canShare?: boolean) => {
+  const calls: { data: ShareData; sync: boolean }[] = [];
+  const state = { sync: true };
+  const share = (data: ShareData) => {
+    calls.push({ data, sync: state.sync });
+    if (behaviour === 'throw') throw new TypeError('bad data');
+    if (behaviour === 'abort') return Promise.reject(new DOMException('Share canceled', 'AbortError'));
+    if (behaviour === 'denied') return Promise.reject(new DOMException('Must be handling a user gesture', 'NotAllowedError'));
+    return later(undefined);
+  };
+  const env = { navigator: { share, ...(canShare !== undefined && { canShare: () => canShare }) } };
+  const click = (text: string) => {
+    state.sync = true;
+    const r = shareNatively(text, env);
+    state.sync = false;
+    return r;
+  };
+  return { env, calls, click };
+};
+
+test('paylaşım menüsü: destek varsa hazırlanan metinle tıklama içinde (senkron) açılır; yalnızca text gönderilir', async () => {
+  const text = missingMessage({ id: 1, date: DATE, blue: ['Şükrü Ağ'], orange: [], subs: [] });
+  const { calls, click } = shareEnv('ok');
+  assert.equal(await click(text), 'shared');
+  assert.deepEqual(calls, [{ data: { text }, sync: true }]);
+});
+
+test('paylaşım menüsü: kullanıcı kapatırsa (AbortError) "cancelled" — hata değil', async () => {
+  assert.equal(await shareEnv('abort').click('m'), 'cancelled');
+});
+
+test('paylaşım menüsü: izin/başka hata "failed"; senkron fırlatma da yakalanır', async () => {
+  assert.equal(await shareEnv('denied').click('m'), 'failed');
+  assert.equal(await shareEnv('throw').click('m'), 'failed');
+});
+
+test('paylaşım menüsü desteklenmiyor: navigator.share yok veya canShare false → "unsupported", çağrı yapılmaz', async () => {
+  assert.equal(canShareNatively('m', { navigator: {} }), false);
+  assert.equal(canShareNatively('m', {}), false);
+  assert.equal(await shareNatively('m', { navigator: {} }), 'unsupported');
+  const no = shareEnv('ok', false);
+  assert.equal(canShareNatively('m', no.env), false);
+  assert.equal(await no.click('m'), 'unsupported');
+  assert.equal(no.calls.length, 0);
+  assert.equal(canShareNatively('m', shareEnv('ok', true).env), true);
 });

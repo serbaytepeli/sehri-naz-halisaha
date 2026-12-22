@@ -2,11 +2,11 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { startTransition, useActionState, useState, type ReactNode } from 'react';
+import { startTransition, useActionState, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { State } from '@/app/actions';
 import { BallIcon, ResultText, SettingsIcon, TrophyIcon, UserIcon } from '@/components/ui';
-import { copyMessage } from '@/lib/clipboard';
-import { canShare, isStaleRoster, whatsappUrl } from '@/lib/share';
+import { canShareNatively, copyMessage, shareNatively } from '@/lib/clipboard';
+import { canShare, isMobileDevice, isRosterExpired, isStaleRoster, ROSTER_TTL_MS, whatsappAppUrl, whatsappUrl } from '@/lib/share';
 import { formatTime, resultBlockReason, rosterChanged, type Result, type Roster, type Team } from '@/lib/utils';
 
 type Action = (state: State, fd: FormData) => Promise<State>;
@@ -67,6 +67,12 @@ const SHARE_LINK =
   'inline-flex min-h-11 items-center justify-center rounded-xl bg-[#25D366] px-4 py-2 text-center text-sm font-semibold text-[#0b3d20] sm:flex-1 hover:bg-[#1ebe5b] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-green-800 disabled:cursor-wait disabled:opacity-60';
 
 type Note = { tone: 'ok' | 'warn' | 'error'; msg: string };
+
+/** Tarayıcı bilgisi: sunucuda ve ilk çizimde false (hidrasyon uyumsuzluğu olmaz), tarayıcıda gerçek değer. */
+const noSubscribe = () => () => {};
+const useBrowser = (read: () => boolean) => useSyncExternalStore(noSubscribe, read, () => false);
+/** Saat yalnızca tıklama anında okunur (çizim sırasında değil). */
+const expiredSince = (ts: number | undefined) => isRosterExpired(ts, Date.now());
 const TONE = { ok: 'text-green-700', warn: 'text-amber-800', error: 'text-red-600' };
 
 /**
@@ -76,11 +82,16 @@ const TONE = { ok: 'text-green-700', warn: 'text-amber-800', error: 'text-red-60
  * WhatsApp, kopyalama ve önizleme aynı hazırlanan metni kullanır.
  */
 function ShareBox({ label, text, load, currentKey }: { label: string; text?: string; load?: () => Promise<State>; currentKey?: string }) {
-  const [prepared, setPrepared] = useState<{ text: string; key?: string; at?: string } | null>(text ? { text } : null);
+  // ts: kadro mesajının hazırlandığı an (yalnızca sunucudan hazırlanan kadro mesajında; hazır mesajlar süresiz).
+  const [prepared, setPrepared] = useState<{ text: string; key?: string; at?: string; ts?: number } | null>(text ? { text } : null);
   const [note, setNote] = useState<Note | null>(null);
   const [copyFailed, setCopyFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const stale = !!load && isStaleRoster(prepared?.key, currentKey);
+  // Mobilde WhatsApp uygulaması doğrudan açılır (whatsapp://); masaüstünde wa.me (WhatsApp Web/Desktop) aynı kalır.
+  const mobile = useBrowser(() => isMobileDevice(navigator));
+  const native = useBrowser(() => canShareNatively('x'));
+  const ready = prepared && !stale ? prepared.text : null; // WhatsApp, paylaşım menüsü, kopyalama ve önizleme aynı metin
 
   /** Mesaj kaynağı: hazır metin veya sunucudan en son kayıtlı veriyle üretilen mesaj (eski mesaj kullanılmaz). */
   const source = () =>
@@ -95,7 +106,40 @@ function ShareBox({ label, text, load, currentKey }: { label: string; text?: str
           },
         )
       : Promise.resolve({ text: text!, key: undefined });
-  const keep = (share: { text: string; key?: string }) => setPrepared({ ...share, at: load ? formatTime(new Date()) : undefined });
+  const keep = (share: { text: string; key?: string }) =>
+    setPrepared({ ...share, ...(load && { at: formatTime(new Date()), ts: Date.now() }) });
+
+  /** Süresi dolan kadro mesajı bırakılır: "Kadroları WhatsApp'ta Paylaş" geri gelir, sonraki dokunuş güncel kadroyu alır. */
+  const expire = () => {
+    setPrepared(null);
+    setCopyFailed(false);
+    setNote({ tone: 'warn', msg: 'Hazırlanan kadro mesajı artık güncel olmayabilir. Güncel kadro için tekrar "Kadroları WhatsApp\'ta Paylaş"a dokun.' });
+  };
+  /** Dokunma anında kontrol (telefonlar arka planda zamanlayıcıyı durdurabilir). Süresi dolduysa işlem yapılmaz. */
+  const expiredNow = () => expiredSince(prepared?.ts);
+
+  // Kadro mesajı: 60 sn sonra veya uygulamaya arka plandan dönünce geçersiz. Süren işlem (hazırlama, kopyalama,
+  // paylaşım menüsü) bölünmez; bitince kontrol edilir. Bu etki yalnızca mesajı bırakır, hiçbir şey açmaz.
+  const ts = prepared?.ts;
+  useEffect(() => {
+    if (ts === undefined) return;
+    const old = () => setPrepared((p) => (p && p.ts === ts ? { ...p, ts: 0 } : p)); // arka plandan dönüş: süresi dolmuş say
+    const onShow = (e: Event) => {
+      if (document.visibilityState === 'visible' || (e as PageTransitionEvent).persisted) old();
+    };
+    document.addEventListener('visibilitychange', onShow);
+    window.addEventListener('pageshow', onShow);
+    const timer = busy ? undefined : setTimeout(expire, Math.max(0, ts + ROSTER_TTL_MS - Date.now()));
+    return () => {
+      document.removeEventListener('visibilitychange', onShow);
+      window.removeEventListener('pageshow', onShow);
+      clearTimeout(timer);
+    };
+  }, [ts, busy]);
+  const failed = (e: Error) => {
+    setPrepared(null);
+    setNote({ tone: 'error', msg: `Mesaj hazırlanamadı: ${e.message}` });
+  };
 
   /** Kopyalama: copyMessage bu satırda, tıklama içinde senkron başlar (Safari kullanıcı etkinleştirmesi korunur). */
   const copy = (from: string | Promise<{ text: string; key?: string }>, retry = false) => {
@@ -107,7 +151,10 @@ function ShareBox({ label, text, load, currentKey }: { label: string; text?: str
         if (r.status === 'prepare-failed') {
           setPrepared(null);
           setCopyFailed(false);
-          return setNote({ tone: 'error', msg: `Mesaj hazırlanamadı: ${r.error}` });
+          return setNote({
+            tone: 'error',
+            msg: `Mesaj hazırlanamadı: ${r.error}`,
+          });
         }
         if (typeof from !== 'string') keep(await from);
         setCopyFailed(r.status !== 'copied');
@@ -115,53 +162,127 @@ function ShareBox({ label, text, load, currentKey }: { label: string; text?: str
           r.status === 'copied'
             ? { tone: 'ok', msg: '✓ Mesaj panoya kopyalandı.' }
             : retry
-              ? { tone: 'error', msg: 'Mesaj yine panoya kopyalanamadı. Aşağıdaki metni seçip elle kopyalayabilirsin.' }
-              : { tone: 'warn', msg: 'Mesaj hazırlandı ancak panoya otomatik kopyalanamadı. "Hazırlanan Mesajı Kopyala" ile tekrar dene veya aşağıdaki metni seçip elle kopyala.' },
+              ? {
+                  tone: 'error',
+                  msg: 'Mesaj yine panoya kopyalanamadı. Aşağıdaki metni seçip elle kopyalayabilirsin.',
+                }
+              : {
+                  tone: 'warn',
+                  msg: 'Mesaj hazırlandı ancak panoya otomatik kopyalanamadı. "Hazırlanan Mesajı Kopyala" ile tekrar dene veya aşağıdaki metni seçip elle kopyala.',
+                },
         );
       })
       .finally(() => setBusy(false));
   };
 
+  /** Masaüstü kadro: sekme tıklama anında açılır (açılır pencere engeline takılmaz), mesaj gelince wa.me adresine gider. */
+  const shareDesktop = () => {
+    const tab = window.open('', '_blank');
+    if (tab) tab.opener = null;
+    setBusy(true);
+    setNote(null);
+    source()
+      .then((share) => {
+        keep(share);
+        setCopyFailed(false);
+        if (tab) tab.location.href = whatsappUrl(share.text);
+        else
+          setNote({
+            tone: 'warn',
+            msg: 'WhatsApp açılamadı. Mesajı kopyalayıp gruba yapıştırabilirsin.',
+          });
+      })
+      .catch((e: Error) => {
+        tab?.close();
+        failed(e);
+      })
+      .finally(() => setBusy(false));
+  };
+
+  /**
+   * Mobil kadro, 1. adım: en son kayıtlı kadro sunucudan alınır. Sunucu yanıtından sonra uygulama açmak tarayıcının
+   * kullanıcı etkinleştirmesini aşabileceği için (Safari) uygulama 2. adımda, kullanıcının dokunduğu bağlantıyla açılır.
+   */
+  const prepareMobile = () => {
+    setBusy(true);
+    setNote(null);
+    source()
+      .then((share) => {
+        keep(share);
+        setCopyFailed(false);
+        setNote({
+          tone: 'ok',
+          msg: 'Mesaj hazır. "WhatsApp Uygulamasında Aç" ile WhatsApp\'ı aç.',
+        });
+      })
+      .catch(failed)
+      .finally(() => setBusy(false));
+  };
+
+  /** Sistemin paylaşım menüsü: tıklama içinde senkron açılır; kullanıcı kapatırsa hata gösterilmez. */
+  const shareOther = (msg: string) => {
+    const result = shareNatively(msg);
+    setBusy(true);
+    setNote(null);
+    result
+      .then((r) => {
+        if (r === 'failed' || r === 'unsupported')
+          setNote({
+            tone: 'warn',
+            msg: 'Paylaşım menüsü açılamadı. "WhatsApp\'ta Paylaş" veya "Mesajı Kopyala" ile devam edebilirsin.',
+          });
+      })
+      .finally(() => setBusy(false));
+  };
+
+  const appLink = (msg: string, children: ReactNode) => (
+    // Kullanıcının dokunduğu düz bağlantı: yeni sekme açılmaz, uygulama doğrudan açılır. Hazırlanırken tıklanamaz.
+    // Kadro mesajının süresi dolduysa dokunma iptal edilir ve düğme geri gelir (eski kadro gönderilmez).
+    <a
+      href={whatsappAppUrl(msg)}
+      aria-disabled={busy}
+      className={`${SHARE_LINK} ${busy ? 'pointer-events-none opacity-60' : ''}`}
+      onClick={(e) => {
+        if (expiredNow()) {
+          e.preventDefault();
+          expire();
+        }
+      }}
+    >
+      {children}
+    </a>
+  );
+
+  let primary: ReactNode;
+  if (!load)
+    primary = mobile ? (
+      appLink(text!, label)
+    ) : (
+      <a href={whatsappUrl(text!)} target="_blank" rel="noopener noreferrer" className={SHARE_LINK}>
+        {label}
+      </a>
+    );
+  else if (mobile && ready) primary = appLink(ready, 'WhatsApp Uygulamasında Aç');
+  else
+    primary = (
+      <button type="button" disabled={busy} className={SHARE_LINK} onClick={mobile ? prepareMobile : shareDesktop}>
+        {busy ? 'Hazırlanıyor…' : label}
+      </button>
+    );
+
   return (
     <div className="col-span-full w-full space-y-2 rounded-xl border border-green-200 bg-green-50 p-3">
       <div className="flex flex-col gap-2 sm:flex-row">
-        {load ? (
-          <button
-            type="button"
-            disabled={busy}
-            className={SHARE_LINK}
-            onClick={() => {
-              // Sekme tıklama anında açılır (açılır pencere engeline takılmaz), mesaj gelince WhatsApp adresine gider.
-              const tab = window.open('', '_blank');
-              if (tab) tab.opener = null;
-              setBusy(true);
-              setNote(null);
-              source()
-                .then((share) => {
-                  keep(share);
-                  setCopyFailed(false);
-                  if (tab) tab.location.href = whatsappUrl(share.text);
-                  else setNote({ tone: 'warn', msg: 'WhatsApp açılamadı. Mesajı kopyalayıp gruba yapıştırabilirsin.' });
-                })
-                .catch((e: Error) => {
-                  tab?.close();
-                  setPrepared(null);
-                  setNote({ tone: 'error', msg: `Mesaj hazırlanamadı: ${e.message}` });
-                })
-                .finally(() => setBusy(false));
-            }}
-          >
-            {busy ? 'Hazırlanıyor…' : label}
-          </button>
-        ) : (
-          <a href={whatsappUrl(text!)} target="_blank" rel="noopener noreferrer" className={SHARE_LINK}>
-            {label}
-          </a>
-        )}
+        {primary}
         <button type="button" disabled={busy} className="btn-light text-sm sm:shrink-0" onClick={() => copy(load ? source() : text!)}>
           Mesajı Kopyala
         </button>
       </div>
+      {mobile && native && ready && (
+        <button type="button" disabled={busy} className="btn-light w-full text-sm" onClick={() => (expiredNow() ? expire() : shareOther(ready))}>
+          Diğer Uygulamalarla Paylaş
+        </button>
+      )}
       <p className="text-xs text-gray-600">WhatsApp açıldığında halısaha grubunu seçerek mesajı gönderebilirsin.</p>
       <p role="status" aria-live="polite" className="text-xs empty:hidden">
         {busy ? (
@@ -185,7 +306,7 @@ function ShareBox({ label, text, load, currentKey }: { label: string; text?: str
             className="mt-2 w-full resize-y rounded-lg border border-gray-200 bg-white p-2 font-sans text-xs"
           />
           {copyFailed && (
-            <button type="button" disabled={busy} className="btn-light mt-2 w-full text-sm" onClick={() => copy(prepared.text, true)}>
+            <button type="button" disabled={busy} className="btn-light mt-2 w-full text-sm" onClick={() => (expiredNow() ? expire() : copy(prepared.text, true))}>
               Hazırlanan Mesajı Kopyala
             </button>
           )}

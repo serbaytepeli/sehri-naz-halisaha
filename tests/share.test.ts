@@ -18,7 +18,11 @@ import {
   rosterMessage,
   rosterShare,
   SITE_URL,
+  whatsappAppUrl,
   whatsappUrl,
+  isMobileDevice,
+  isRosterExpired,
+  ROSTER_TTL_MS,
   type SavedMatch,
 } from '../lib/share.ts';
 import type { RosterRow, Team } from '../lib/utils.ts';
@@ -54,6 +58,63 @@ test('wa.me bağlantısı: mesaj tek seferde kodlanır; Türkçe karakter, emoji
   assert.doesNotThrow(() => new URL(url));
   assert.equal(new URL(url).searchParams.get('text'), text);
   assert.equal(new URL(url).hostname, 'wa.me');
+});
+
+/* ---------------- PR #7: mobil WhatsApp uygulama bağlantısı ---------------- */
+
+const APP_PREFIX = 'whatsapp://send?text=';
+const decodeApp = (url: string) => {
+  assert.ok(url.startsWith(APP_PREFIX), url.slice(0, 40));
+  return decodeURIComponent(url.slice(APP_PREFIX.length));
+};
+
+test('mobil bağlantı: whatsapp://send?text=…, alıcı/telefon yok; tek kodlama; Türkçe, emoji, satır sonu, *kalın*, % korunur', () => {
+  const text = '⚽ *ŞEHRİ NAZ* çğıöşü ÇĞİÖŞÜ\n📅 23 Aralık\n7. ❌ BOŞ\n100% & ?=#+ /';
+  const url = whatsappAppUrl(text);
+  assert.equal(decodeApp(url), text);
+  assert.ok(!/phone=|[?&](to|recipient)=/.test(url), 'alıcı belirtilmez');
+  assert.ok(url.includes('%0A') && url.includes('100%25') && !url.includes('%250A') && !url.includes('%25F0'), 'çift kodlama yok');
+  assert.ok(!/[\s#&?=+]/.test(url.slice(APP_PREFIX.length)), 'kodlanmamış ayraç yok');
+  const u = new URL(url);
+  assert.equal(u.protocol, 'whatsapp:');
+  assert.equal(u.searchParams.get('text'), text);
+  // Masaüstü ve mobil aynı kodlanmış metni taşır.
+  assert.equal(url.slice(APP_PREFIX.length), whatsappUrl(text).slice(PREFIX.length));
+});
+
+test('mobil ve masaüstü bağlantı: dört mesaj türü (tam ve eksik kadro dahil) birebir aktarılır', () => {
+  const blue = ['Ahmet Yılmaz', 'Ali Demir', 'Şükrü Öz', 'Murat Çelik', 'Emre Aydın', 'Can Özkan', 'Kemal Er'];
+  const orange = ['Mustafa Yıldız', 'Burak Koç', 'Hakan Şahin', 'Onur Arslan', 'Fatih Kurt', 'Oğuz Akın', 'İlker Ün'];
+  const messages = [
+    attendanceMessage({ id: 3, date: DATE, name: 'Çağrı Öztürk', from: 'BLUE', blue: 6, orange: 7 }),
+    rosterMessage({ id: 3, date: DATE, blue, orange, subs: ['Ümit İğde'] }),
+    missingMessage({ id: 3, date: DATE, blue: blue.slice(0, 5), orange, subs: ['Ümit İğde'] }),
+    resultMessage({ id: 3, date: DATE, result: 'ORANGE' }),
+  ];
+  for (const text of messages) {
+    assert.equal(decodeApp(whatsappAppUrl(text)), text);
+    assert.equal(decode(whatsappUrl(text)), text);
+    assert.ok(decodeApp(whatsappAppUrl(text)).includes('https://sehri-naz-halisaha.vercel.app/mac/3'));
+  }
+  assert.match(decodeApp(whatsappAppUrl(messages[2])), /\*MAVİ TAKIM \(5\/7\)\*\n\n1\. Ahmet Yılmaz[\s\S]*6\. ❌ BOŞ\n7\. ❌ BOŞ[\s\S]*- Ümit İğde[\s\S]*\*Toplam 2 oyuncuya/);
+});
+
+test('cihaz tespiti: iPhone, iPad (iPadOS dahil), Android mobil; masaüstü tarayıcılar değil', () => {
+  const ua = {
+    iphone: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Mobile/15E148 Safari/604.1',
+    ipad: 'Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+    mac: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15',
+    android: 'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
+    windows: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0',
+    linux: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+  };
+  assert.equal(isMobileDevice({ userAgent: ua.iphone, maxTouchPoints: 5 }), true);
+  assert.equal(isMobileDevice({ userAgent: ua.ipad, maxTouchPoints: 5 }), true);
+  assert.equal(isMobileDevice({ userAgent: ua.mac, maxTouchPoints: 5 }), true, 'iPadOS Safari Mac olarak tanıtır');
+  assert.equal(isMobileDevice({ userAgent: ua.android, maxTouchPoints: 5 }), true);
+  assert.equal(isMobileDevice({ userAgent: ua.mac, maxTouchPoints: 0 }), false, 'gerçek Mac: masaüstü (wa.me)');
+  assert.equal(isMobileDevice({ userAgent: ua.windows, maxTouchPoints: 10 }), false, 'dokunmatik Windows: masaüstü');
+  assert.equal(isMobileDevice({ userAgent: ua.linux }), false);
 });
 
 test('katılım mesajı: örnek biçim, İstanbul saati, güncel sayılar ve takımdaki boş yer', () => {
@@ -407,6 +468,35 @@ test('akış: iki admin; eski sürümle kayıt reddedilir; her kayıttan sonra m
   const c = await match(new Date(Date.now() + 5 * 86_400_000).toISOString());
   await pg.query("update matches set status = 'CANCELLED' where id = $1", [c]);
   assert.equal(rosterShare(await snapshot(c)), null);
+});
+
+test('kadro mesajı süresi: 60 sn sonra (ve arka plandan dönüşte, ts=0) geçersiz; hazır mesajlar süresiz', () => {
+  assert.equal(ROSTER_TTL_MS, 60_000);
+  const t = 1_000_000;
+  assert.equal(isRosterExpired(t, t), false);
+  assert.equal(isRosterExpired(t, t + 59_999), false);
+  assert.equal(isRosterExpired(t, t + 60_000), true, 'tam 60 sn: geçersiz');
+  assert.equal(isRosterExpired(t, t + 3_600_000), true, 'zamanlayıcı arka planda durmuş olsa da dokunma anında yakalanır');
+  assert.equal(isRosterExpired(0, t), true, 'arka plandan dönüş: hemen geçersiz');
+  assert.equal(isRosterExpired(undefined, t + 10 ** 12), false, 'katılım/gelemeyecek/sonuç mesajı süresi dolmaz');
+});
+
+test('akış: iki admin; A kadro mesajını hazırlar, B değiştirir (A sayfası aynı sürümde) → 60 sn sonra A yeniden hazırlar ve güncel kadroyu alır', async () => {
+  const { ids, snapshot, version, save, match } = await setup();
+  const m = await match(new Date(Date.now() + 3 * 86_400_000).toISOString());
+  await save(m, ids.slice(0, 7), ids.slice(7, 14), [], await version(m));
+  const pageA = String(await version(m));
+  const t0 = 5_000_000;
+  const preparedA = { ...rosterShare(await snapshot(m))!, ts: t0 }; // A: 1. adım (7/7)
+  assert.match(preparedA.text, /KADROLAR HAZIR!/);
+  await save(m, ids.slice(0, 6), ids.slice(7, 14), [ids[6]], await version(m)); // B: Mavi 6/7 (A sayfası yenilenmedi)
+  // A sayfasındaki sürüm değişmedi: sürüm koruması bunu göremez; süre koruması görür.
+  assert.equal(isStaleRoster(preparedA.key, pageA), false);
+  assert.equal(isRosterExpired(preparedA.ts, t0 + 30_000), false, '60 sn içinde aynı hazırlanan mesaj (bilinen kısa pencere)');
+  assert.equal(isRosterExpired(preparedA.ts, t0 + 60_000), true, '60 sn sonra eski mesaj kullanılmaz');
+  const fresh = rosterShare(await snapshot(m))!; // düğme geri geldi, A tekrar dokunur
+  assert.match(fresh.text, /\*MAVİ TAKIM \(6\/7\)\*[\s\S]*7\. ❌ BOŞ/);
+  assert.notEqual(fresh.text, preparedA.text);
 });
 
 test('eski kadro mesajı: yalnızca sayfadaki sürüm mesajınkinden yeniyse eski sayılır', () => {

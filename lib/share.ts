@@ -1,5 +1,6 @@
 // WhatsApp paylaşım mesajları. Saf fonksiyonlar: aynı girdi her zaman aynı metni üretir (test edilebilir).
-// Mesaj yalnızca https://wa.me/?text=... bağlantısıyla WhatsApp'a aktarılır; grubu seçip gönderen kullanıcıdır.
+// Mesaj WhatsApp'a bağlantıyla aktarılır (masaüstü: https://wa.me/?text=..., mobil: whatsapp://send?text=...);
+// alıcı belirtilmez, grubu seçip gönderen kullanıcıdır.
 // Telefon numarası veya başka kişisel veri bu fonksiyonlara hiç verilmez.
 import { formatTime, fullName, hasStarted, teamCount, teamNames, TZ, type Result, type RosterRow, type Status, type Team } from './utils.ts';
 
@@ -11,8 +12,21 @@ const HEADER = APP_NAME.toLocaleUpperCase('tr'); // ŞEHRİ NAZ HALISAHA GRUBU
 
 export const matchUrl = (id: number) => `${SITE_URL}/mac/${id}`;
 
-/** Mesajın tamamı tek seferde kodlanır (Türkçe karakterler, emojiler ve satır sonları korunur). */
-export const whatsappUrl = (text: string) => `https://wa.me/?text=${encodeURIComponent(text)}`;
+/** Mesajın tamamı tek seferde kodlanır (Türkçe karakterler, emojiler, satır sonları ve *kalın* korunur). */
+const encodeText = (text: string) => encodeURIComponent(text);
+
+/** Masaüstü (WhatsApp Web/Desktop): herkese açık wa.me bağlantısı. */
+export const whatsappUrl = (text: string) => `https://wa.me/?text=${encodeText(text)}`;
+
+/**
+ * Mobil (iOS, iPadOS, Android): WhatsApp uygulamasının kendi adresi. Ara web sayfası açılmaz; WhatsApp kişi/grup
+ * seçim ekranını mesajla açar. Telefon numarası veya alıcı yoktur. Yalnızca kullanıcının dokunduğu bağlantıda kullanılır.
+ */
+export const whatsappAppUrl = (text: string) => `whatsapp://send?text=${encodeText(text)}`;
+
+/** WhatsApp uygulaması olan mobil cihaz mı? iPadOS Safari kendini Mac olarak tanıttığı için dokunmatik Mac de sayılır. */
+export const isMobileDevice = (nav: { userAgent: string; maxTouchPoints?: number }) =>
+  /Android|iPhone|iPad|iPod/i.test(nav.userAgent) || (/Macintosh/.test(nav.userAgent) && (nav.maxTouchPoints ?? 0) > 1);
 
 /**
  * Oyuncu adı düz metin olarak kullanılır: satır sonu/kontrol karakterleri boşluğa çevrilir,
@@ -124,6 +138,12 @@ export const canShare = (share: Share | undefined, currentKey: string | undefine
  * Hazırlanan kadro mesajı eskidi mi? Yalnızca sayfadaki kadro sürümü mesajınkinden YENİYSE.
  * Sunucudan yeni gelen mesaj, sayfa henüz eski sürümü gösterirken (ör. diğer admin kaydetti) eski sayılmaz.
  */
+/** Sunucudan hazırlanan kadro mesajı en fazla bu kadar süre kullanılır; sonra tekrar en son kayıtlı kadro alınır. */
+export const ROSTER_TTL_MS = 60_000;
+
+/** Hazırlanan kadro mesajının süresi doldu mu? preparedAt yoksa (hazır katılım/sonuç mesajı) asla dolmaz. */
+export const isRosterExpired = (preparedAt: number | undefined, now: number) => preparedAt !== undefined && now - preparedAt >= ROSTER_TTL_MS;
+
 export const isStaleRoster = (preparedKey: string | undefined, currentKey: string | undefined) =>
   preparedKey !== undefined && currentKey !== undefined && Number(currentKey) > Number(preparedKey);
 
