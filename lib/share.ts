@@ -70,20 +70,33 @@ export function rosterMessage(m: { id: number; date: string; blue: string[]; ora
 }
 
 /**
- * En az bir takım eksikse: kısa eksik oyuncu duyurusu (isim listesi yok).
- * blue/orange: kayıtlı takım sayıları (yedek ve gelemeyecekler dahil değil).
+ * En az bir takım eksikse: eksik oyuncu duyurusu. Her takım için 7 numaralı yer yazılır: önce kayıtlı oyuncular
+ * (alfabetik), sonra boş yerler "❌ BOŞ". Başlıklar WhatsApp kalın (*...*) biçimindedir; isimler plainName ile düz metindir.
+ * blue/orange/subs: kayıtlı listeler (gelemeyecekler hiç verilmez; yedekler takım kapasitesine sayılmaz).
  */
-export function missingMessage(m: { id: number; date: string; blue: number; orange: number }): string {
-  const missing = (n: number) => Math.max(0, 7 - n);
-  const line = (n: number) => (missing(n) ? `${missing(n)} kişilik boş yer var.` : '✅ Kadro tamamlandı.');
+export function missingMessage(m: { id: number; date: string; blue: string[]; orange: string[]; subs: string[] }): string {
+  const missing = (team: string[]) => Math.max(0, 7 - team.length);
+  const team = (icon: string, title: string, names: string[]) => {
+    const slots = Array.from({ length: 7 }, (_, i) => `${i + 1}. ${i < names.length ? plainName(names[i]) : '❌ BOŞ'}`);
+    const status = missing(names) ? `⚠️ ${missing(names)} kişilik boş yer var.` : '✅ Kadro tamamlandı.';
+    return `${icon} *${title} (${names.length}/7)*\n\n${slots.join('\n')}\n\n${status}`;
+  };
   // Türkçede sayıdan sonra isim tekil kalır: "1 oyuncuya", "3 oyuncuya".
   const total = missing(m.blue) + missing(m.orange);
-  return [
-    `⚽ ${HEADER}\n📢 EKSİK OYUNCU DUYURUSU\n${when(m.date)}`,
-    `🔵 Mavi Takım: ${m.blue}/7\n${line(m.blue)}\n🟠 Turuncu Takım: ${m.orange}/7\n${line(m.orange)}`,
-    `⚠️ Toplam ${total} oyuncuya daha ihtiyacımız var.\nKatılmak isteyenler gruptan iletişime geçebilir.`,
+  const parts = [
+    `⚽ *${HEADER}*`,
+    '📢 *EKSİK OYUNCU DUYURUSU*',
+    when(m.date),
+    team('🔵', 'MAVİ TAKIM', m.blue),
+    team('🟠', 'TURUNCU TAKIM', m.orange),
+  ];
+  if (m.subs.length) parts.push(`👥 *YEDEKLER*\n\n${m.subs.map((n) => `- ${plainName(n)}`).join('\n')}`);
+  parts.push(
+    `⚠️ *Toplam ${total} oyuncuya daha ihtiyacımız var.*`,
+    'Katılmak isteyenler gruptan iletişime geçebilir.',
     `Güncel kadroları görüntüle:\n${matchUrl(m.id)}`,
-  ].join('\n\n');
+  );
+  return parts.join('\n\n');
 }
 
 /** Sonuç girildiğinde veya düzeltildiğinde. Skor yoktur; yalnızca kazanan veya beraberlik. */
@@ -124,15 +137,14 @@ export function attendanceShare(m: SavedMatch, playerId: number, before: Team | 
 
 /**
  * Admin kadro paylaşımı: planlanmış ve başlamamış maçın kayıtlı kadrosu (boş kadro dahil).
- * İki takım 7/7 ise "KADROLAR HAZIR!" (isimlerle), değilse kısa eksik oyuncu duyurusu. Gelemeyecekler hiç yazılmaz.
+ * İki takım 7/7 ise "KADROLAR HAZIR!", değilse eksik oyuncu duyurusu (isimler ve boş yerlerle). Gelemeyecekler hiç yazılmaz.
  */
 export function rosterShare(m: SavedMatch, now = Date.now()): Share | null {
   if (m.status !== 'SCHEDULED' || hasStarted(m.match_date, now)) return null;
-  const key = String(m.roster_version);
-  const [blue, orange] = [teamCount(m, 'BLUE'), teamCount(m, 'ORANGE')];
-  if (blue !== 7 || orange !== 7) return { key, text: missingMessage({ id: m.id, date: m.match_date, blue, orange }) };
   const names = (t: Team) => teamNames(m.match_players, t);
-  return { key, text: rosterMessage({ id: m.id, date: m.match_date, blue: names('BLUE'), orange: names('ORANGE'), subs: names('SUBSTITUTE') }) };
+  const lists = { id: m.id, date: m.match_date, blue: names('BLUE'), orange: names('ORANGE'), subs: names('SUBSTITUTE') };
+  const complete = lists.blue.length === 7 && lists.orange.length === 7;
+  return { key: String(m.roster_version), text: complete ? rosterMessage(lists) : missingMessage(lists) };
 }
 
 /** Kayıtlı sonuç (tamamlanmış maç). İptal edilmiş veya sonucu olmayan maç için paylaşım yok. */

@@ -146,53 +146,117 @@ const full = (extra: RosterRow[] = []): RosterRow[] => [
 const FUTURE = '2999-01-06T19:00:00Z';
 const snap = (o: Partial<SavedMatch> = {}): SavedMatch => ({ id: 9, match_date: FUTURE, status: 'SCHEDULED', result: null, roster_version: 4, match_players: full(), ...o });
 
-test('eksik kadro duyurusu: örnek biçim (5/7 ve 6/7 → toplam 3), isim listesi yok', () => {
+const NAMES = (prefix: string, n: number) => Array.from({ length: n }, (_, i) => `${prefix} ${i + 1}`);
+/** Eksik duyurusundaki bir takımın 7 yeri (numaralı satırlar). */
+const slots = (text: string, title: 'MAVİ TAKIM' | 'TURUNCU TAKIM') => {
+  const part = text.split(`*${title} (`)[1].split('\n\n')[1];
+  return part.split('\n');
+};
+
+test('eksik kadro duyurusu: örnek biçim birebir (Mavi 6/7, Turuncu 7/7, yedek)', () => {
+  const text = missingMessage({
+    id: 1,
+    date: DATE,
+    blue: ['Ahmet Yılmaz', 'Ali Demir', 'Serkan Kaya', 'Murat Çelik', 'Emre Aydın', 'Can Özkan'],
+    orange: ['Mustafa Yıldız', 'Burak Koç', 'Hakan Şahin', 'Onur Arslan', 'Fatih Kurt', 'Oğuz Akın', 'Tolga Doğan'],
+    subs: ['Example Substitute'],
+  });
   assert.equal(
-    missingMessage({ id: 1, date: DATE, blue: 5, orange: 6 }),
+    text,
     [
-      '⚽ ŞEHRİ NAZ HALISAHA GRUBU',
-      '📢 EKSİK OYUNCU DUYURUSU',
+      '⚽ *ŞEHRİ NAZ HALISAHA GRUBU*',
+      '',
+      '📢 *EKSİK OYUNCU DUYURUSU*',
+      '',
       '📅 23 Aralık Çarşamba',
       '🕙 22.00',
       '',
-      '🔵 Mavi Takım: 5/7',
-      '2 kişilik boş yer var.',
-      '🟠 Turuncu Takım: 6/7',
-      '1 kişilik boş yer var.',
+      '🔵 *MAVİ TAKIM (6/7)*',
       '',
-      '⚠️ Toplam 3 oyuncuya daha ihtiyacımız var.',
+      '1. Ahmet Yılmaz',
+      '2. Ali Demir',
+      '3. Serkan Kaya',
+      '4. Murat Çelik',
+      '5. Emre Aydın',
+      '6. Can Özkan',
+      '7. ❌ BOŞ',
+      '',
+      '⚠️ 1 kişilik boş yer var.',
+      '',
+      '🟠 *TURUNCU TAKIM (7/7)*',
+      '',
+      '1. Mustafa Yıldız',
+      '2. Burak Koç',
+      '3. Hakan Şahin',
+      '4. Onur Arslan',
+      '5. Fatih Kurt',
+      '6. Oğuz Akın',
+      '7. Tolga Doğan',
+      '',
+      '✅ Kadro tamamlandı.',
+      '',
+      '👥 *YEDEKLER*',
+      '',
+      '- Example Substitute',
+      '',
+      '⚠️ *Toplam 1 oyuncuya daha ihtiyacımız var.*',
+      '',
       'Katılmak isteyenler gruptan iletişime geçebilir.',
       '',
       'Güncel kadroları görüntüle:',
       'https://sehri-naz-halisaha.vercel.app/mac/1',
     ].join('\n'),
   );
+  assert.equal(decode(whatsappUrl(text)), text, 'wa.me bağlantısı birebir geri çözülür');
 });
 
-test('eksik kadro duyurusu: sayılar ve tamamlanan takım (7/6 → 1, 4/4 → 6, 0/0 → 14)', () => {
-  const t = (blue: number, orange: number) => missingMessage({ id: 1, date: DATE, blue, orange });
-  assert.match(t(7, 6), /🔵 Mavi Takım: 7\/7\n✅ Kadro tamamlandı\.\n🟠 Turuncu Takım: 6\/7\n1 kişilik boş yer var\.\n\n⚠️ Toplam 1 oyuncuya daha ihtiyacımız var\./);
-  assert.match(t(6, 7), /Mavi Takım: 6\/7\n1 kişilik boş yer var\.\n🟠 Turuncu Takım: 7\/7\n✅ Kadro tamamlandı\./);
-  assert.match(t(4, 4), /3 kişilik boş yer var\.\n🟠 Turuncu Takım: 4\/7\n3 kişilik boş yer var\.\n\n⚠️ Toplam 6 oyuncuya/);
-  assert.match(t(0, 0), /Mavi Takım: 0\/7\n7 kişilik boş yer var\.[\s\S]*Turuncu Takım: 0\/7\n7 kişilik boş yer var\.\n\n⚠️ Toplam 14 oyuncuya daha ihtiyacımız var\./);
+test('eksik kadro duyurusu: tablo (6/7, 7/6, 5/6, 4/4, 0/0) — her takımda tam 7 numaralı yer, önce oyuncular sonra ❌ BOŞ', () => {
+  for (const [b, o, total] of [[6, 7, 1], [7, 6, 1], [5, 6, 3], [4, 4, 6], [0, 0, 14]]) {
+    const blue = NAMES('Mavi', b), orange = NAMES('Turuncu', o);
+    const text = missingMessage({ id: 1, date: DATE, blue, orange, subs: [] });
+    for (const [title, names] of [['MAVİ TAKIM', blue], ['TURUNCU TAKIM', orange]] as const) {
+      const lines = slots(text, title);
+      assert.equal(lines.length, 7, `${title} ${b}/${o}: 7 yer`);
+      lines.forEach((l, i) => assert.equal(l, `${i + 1}. ${i < names.length ? names[i] : '❌ BOŞ'}`));
+      const status = names.length === 7 ? '✅ Kadro tamamlandı.' : `⚠️ ${7 - names.length} kişilik boş yer var.`;
+      assert.ok(text.includes(`*${title} (${names.length}/7)*\n\n${lines.join('\n')}\n\n${status}\n\n`), `${title} durum satırı`);
+    }
+    assert.equal((text.match(/❌ BOŞ/g) ?? []).length, total, `${b}/${o}: ${total} boş yer`);
+    assert.ok(text.includes(`⚠️ *Toplam ${total} oyuncuya daha ihtiyacımız var.*`));
+    assert.ok(!text.includes('YEDEKLER'), 'yedek yoksa bölüm yok');
+  }
   // Türkçede sayıdan sonra isim tekil kalır ("1 kişilik", "3 oyuncuya"); "kişiler/oyunculara" kullanılmaz.
-  assert.ok(!/kişiler|oyunculara/.test(t(1, 2) + t(7, 6)));
+  assert.ok(!/kişiler|oyunculara/.test(missingMessage({ id: 1, date: DATE, blue: [], orange: NAMES('T', 6), subs: [] })));
 });
 
-test('kadro paylaşımı: 7/7 → KADROLAR HAZIR; eksik → eksik duyurusu; boş kadro da paylaşılır', () => {
+test('eksik kadro duyurusu: isimler düz metin; biçimlendirme yalnızca başlıklarda', () => {
+  const text = missingMessage({ id: 1, date: DATE, blue: ['*Kalın* Ali', '_Veli_\n8. Sahte'], orange: ['~Çizik~ `kod`'], subs: ['*Yedek*'] });
+  assert.ok(text.includes('1. Kalın Ali\n2. Veli 8. Sahte\n3. ❌ BOŞ'));
+  assert.ok(text.includes('1. Çizik kod\n2. ❌ BOŞ') && text.includes('- Yedek'));
+  const names = slots(text, 'MAVİ TAKIM').concat(slots(text, 'TURUNCU TAKIM'));
+  assert.ok(names.every((l) => !/[*_~`]/.test(l)), 'isim satırlarında biçimlendirme karakteri yok');
+  assert.equal(slots(text, 'MAVİ TAKIM').length, 7, 'isimdeki satır sonu yeni satır eklemez');
+  // Başlıklar WhatsApp kalın biçiminde.
+  for (const h of ['*ŞEHRİ NAZ HALISAHA GRUBU*', '*EKSİK OYUNCU DUYURUSU*', '*MAVİ TAKIM (2/7)*', '*TURUNCU TAKIM (1/7)*', '*YEDEKLER*', '*Toplam 11 oyuncuya daha ihtiyacımız var.*'])
+    assert.ok(text.includes(h), h);
+});
+
+test('kadro paylaşımı: 7/7 → mevcut KADROLAR HAZIR (değişmedi); eksik → isimli eksik duyurusu; boş kadro da paylaşılır', () => {
   const ok = rosterShare(snap({ match_players: full([row(20, 'SUBSTITUTE', 'Yedek', 'Biri'), row(21, 'UNAVAILABLE', 'Gelemez', 'Kişi')]) }));
   assert.ok(ok);
   assert.equal(ok.key, '4');
-  assert.match(ok.text, /KADROLAR HAZIR![\s\S]*👥 YEDEKLER\n- Yedek Biri\n/);
-  assert.ok(!ok.text.includes('Gelemez'), 'gelemeyecekler mesaja girmez');
-  assert.ok(!rosterShare(snap({ match_players: full([row(20, 'UNAVAILABLE')]) }))!.text.includes('YEDEKLER'), 'yedek yoksa bölüm yok');
-  const blue5orange6 = full().filter((r) => ![1, 2, 8].includes(r.player_id));
-  const missing = rosterShare(snap({ match_players: blue5orange6 }))!;
-  assert.match(missing.text, /EKSİK OYUNCU DUYURUSU[\s\S]*Mavi Takım: 5\/7[\s\S]*Turuncu Takım: 6\/7[\s\S]*Toplam 3 oyuncuya/);
-  assert.ok(!/Oyuncu No|KADROLAR HAZIR/.test(missing.text), 'eksik duyurusu isim listelemez');
-  assert.match(rosterShare(snap({ match_players: full().filter((r) => r.player_id !== 14) }))!.text, /✅ Kadro tamamlandı\.\n🟠 Turuncu Takım: 6\/7\n1 kişilik[\s\S]*Toplam 1 oyuncuya/);
+  assert.ok(ok.text.startsWith('⚽ ŞEHRİ NAZ HALISAHA GRUBU\nKADROLAR HAZIR!\n📅 '), 'tam kadro şablonu değişmedi (kalın yok)');
+  assert.match(ok.text, /👥 YEDEKLER\n- Yedek Biri\n/);
+  assert.ok(!ok.text.includes('Gelemez') && !ok.text.includes('❌'), 'gelemeyecekler mesaja girmez');
+  const missing = rosterShare(snap({ match_players: [...full().filter((r) => ![1, 2, 8].includes(r.player_id)), row(20, 'SUBSTITUTE', 'Yedek', 'Biri'), row(21, 'UNAVAILABLE', 'Gelemez', 'Kişi')] }))!;
+  assert.match(missing.text, /\*EKSİK OYUNCU DUYURUSU\*[\s\S]*\*MAVİ TAKIM \(5\/7\)\*[\s\S]*\*TURUNCU TAKIM \(6\/7\)\*[\s\S]*\*Toplam 3 oyuncuya/);
+  assert.deepEqual(slots(missing.text, 'MAVİ TAKIM'), ['1. Oyuncu No3', '2. Oyuncu No4', '3. Oyuncu No5', '4. Oyuncu No6', '5. Oyuncu No7', '6. ❌ BOŞ', '7. ❌ BOŞ']);
+  assert.ok(missing.text.includes('👥 *YEDEKLER*\n\n- Yedek Biri') && !missing.text.includes('Gelemez'), 'yedek var, gelemeyecek yok');
+  assert.match(rosterShare(snap({ match_players: full().filter((r) => r.player_id !== 14) }))!.text, /\*MAVİ TAKIM \(7\/7\)\*[\s\S]*✅ Kadro tamamlandı\.[\s\S]*\*TURUNCU TAKIM \(6\/7\)\*[\s\S]*7\. ❌ BOŞ\n\n⚠️ 1 kişilik boş yer var\.[\s\S]*Toplam 1 oyuncuya/);
   assert.match(rosterShare(snap({ match_players: full().filter((r) => ![1, 2, 3, 8, 9, 10].includes(r.player_id)) }))!.text, /Toplam 6 oyuncuya/);
-  assert.match(rosterShare(snap({ match_players: [] }))!.text, /Mavi Takım: 0\/7[\s\S]*Turuncu Takım: 0\/7[\s\S]*Toplam 14 oyuncuya/, 'boş kadro');
+  const empty = rosterShare(snap({ match_players: [] }))!.text;
+  assert.equal((empty.match(/❌ BOŞ/g) ?? []).length, 14, 'boş kadro: 14 boş yer');
+  assert.match(empty, /Toplam 14 oyuncuya/);
 });
 
 test('kadro paylaşımı: yedekler ve gelemeyecekler takım kapasitesine sayılmaz; yedek otomatik takıma alınmaz', () => {
@@ -200,7 +264,10 @@ test('kadro paylaşımı: yedekler ve gelemeyecekler takım kapasitesine sayılm
   const away = Array.from({ length: 5 }, (_, i) => row(40 + i, 'UNAVAILABLE'));
   const players = [...full().filter((r) => ![1, 2, 8].includes(r.player_id)), ...extra, ...away];
   const text = rosterShare(snap({ match_players: players }))!.text;
-  assert.match(text, /Mavi Takım: 5\/7\n2 kişilik[\s\S]*Turuncu Takım: 6\/7\n1 kişilik[\s\S]*Toplam 3 oyuncuya/);
+  assert.match(text, /MAVİ TAKIM \(5\/7\)[\s\S]*⚠️ 2 kişilik[\s\S]*TURUNCU TAKIM \(6\/7\)[\s\S]*⚠️ 1 kişilik[\s\S]*Toplam 3 oyuncuya/);
+  assert.equal((text.match(/❌ BOŞ/g) ?? []).length, 3, 'yedekler boş yerleri doldurmaz');
+  assert.ok(!/No4[0-4]/.test(text), 'gelemeyecekler yazılmaz');
+  assert.match(text, /- Oyuncu No30\n- Oyuncu No31/);
   assert.match(rosterShare(snap({ match_players: [...extra, ...away] }))!.text, /Toplam 14 oyuncuya/);
 });
 
@@ -251,7 +318,7 @@ test('eski katılım/sonuç mesajı gösterilmez: sayfadaki güncel kayıt farkl
 test('mesajlar kişisel veri içermez (telefon, hash, oturum bilgisi)', () => {
   const players = full([row(20, 'SUBSTITUTE')]).map((r) => ({ ...r, players: { ...r.players, phone: '5329998877', password_hash: 'h', token: 't' } }));
   const m = snap({ match_players: players, status: 'SCHEDULED' });
-  const texts = [rosterShare(m)!.text, resultShare({ ...m, status: 'COMPLETED', result: 'ORANGE' })!.text];
+  const texts = [rosterShare(m)!.text, rosterShare({ ...m, match_players: players.slice(3) })!.text, resultShare({ ...m, status: 'COMPLETED', result: 'ORANGE' })!.text];
   const away = { ...m, match_players: players.map((r) => (r.player_id === 20 ? { ...r, team: 'UNAVAILABLE' as Team } : r)) };
   texts.push(attendanceShare(away, 20, 'SUBSTITUTE')!.text);
   for (const t of texts) assert.ok(!/5329998877|password|token|\b\d{10}\b/.test(t));
@@ -310,7 +377,7 @@ test('akış: kadro mesajı her zaman en son kayıtlı kadrodan; araya giren kat
   assert.ok(att);
   assert.match(att.text, /👤 Oyuncu Ad2, bu maça katılamayacağını bildirdi\.[\s\S]*Mavi Takım: 6\/7\n🟠 Turuncu Takım: 7\/7\nMavi takımda 1 kişilik boş yer var\./);
   const now = rosterShare(await snapshot(m))!;
-  assert.match(now.text, /EKSİK OYUNCU DUYURUSU[\s\S]*Mavi Takım: 6\/7\n1 kişilik boş yer var\.\n🟠 Turuncu Takım: 7\/7\n✅ Kadro tamamlandı\.[\s\S]*Toplam 1 oyuncuya/);
+  assert.match(now.text, /EKSİK OYUNCU DUYURUSU[\s\S]*MAVİ TAKIM \(6\/7\)[\s\S]*7\. ❌ BOŞ\n\n⚠️ 1 kişilik boş yer var\.\n\n🟠 \*TURUNCU TAKIM \(7\/7\)\*[\s\S]*✅ Kadro tamamlandı\.[\s\S]*Toplam 1 oyuncuya/);
   assert.notEqual(now.key, roster.key);
   assert.ok(!now.text.includes('Ad2'), 'gelemeyecek oyuncu yazılmaz');
   assert.equal(await declare(m, ids[2]), null, 'tekrar bildirim: yeni paylaşım yok');
@@ -318,7 +385,7 @@ test('akış: kadro mesajı her zaman en son kayıtlı kadrodan; araya giren kat
   // Yedeğin ayrılması takım kapasitesini değiştirmez; yedek otomatik takıma alınmaz.
   const sub = await declare(m, ids[14]);
   assert.ok(sub && !/boş yer/.test(sub.text) && /Mavi Takım: 6\/7/.test(sub.text));
-  assert.match(rosterShare(await snapshot(m))!.text, /Mavi Takım: 6\/7[\s\S]*Toplam 1 oyuncuya/);
+  assert.match(rosterShare(await snapshot(m))!.text, /MAVİ TAKIM \(6\/7\)[\s\S]*Toplam 1 oyuncuya/);
   assert.equal((await snapshot(m)).match_players.find((r) => r.player_id === ids[15])?.team, 'SUBSTITUTE');
 });
 
