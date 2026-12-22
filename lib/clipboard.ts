@@ -92,3 +92,30 @@ export function copyMessage(source: string | Promise<string>, env: ClipboardEnv 
     }
   })();
 }
+
+export type NativeShareResult = 'shared' | 'cancelled' | 'unsupported' | 'failed';
+type ShareEnv = { navigator?: { share?: (data: ShareData) => Promise<void>; canShare?: (data: ShareData) => boolean } };
+
+/** Web Share API (sistemin paylaşım menüsü) bu tarayıcıda bu metin için kullanılabilir mi? */
+export function canShareNatively(text: string, env: ShareEnv = globalThis as unknown as ShareEnv): boolean {
+  const nav = env.navigator;
+  return typeof nav?.share === 'function' && (typeof nav.canShare !== 'function' || nav.canShare({ text }));
+}
+
+/**
+ * Sistemin paylaşım menüsünü hazırlanan metinle açar (kullanıcı WhatsApp'ı veya başka uygulamayı seçer).
+ * Tıklama içinde, hiçbir await'ten önce çağrılmalıdır. Kullanıcının menüyü kapatması hata değildir ("cancelled").
+ */
+export function shareNatively(text: string, env: ShareEnv = globalThis as unknown as ShareEnv): Promise<NativeShareResult> {
+  if (!canShareNatively(text, env)) return Promise.resolve('unsupported');
+  let started: Promise<void>;
+  try {
+    started = env.navigator!.share!({ text });
+  } catch (e) {
+    started = Promise.reject(e);
+  }
+  return started.then(
+    () => 'shared' as const,
+    (e: unknown) => (e instanceof Error && e.name === 'AbortError' ? 'cancelled' : 'failed'),
+  );
+}
