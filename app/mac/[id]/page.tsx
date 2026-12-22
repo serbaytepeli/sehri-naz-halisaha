@@ -3,9 +3,9 @@ import { notFound } from 'next/navigation';
 import { setAttendance } from '@/app/actions';
 import { Form } from '@/components/client';
 import { ResultText, StatusBadge, TeamList } from '@/components/ui';
-import { getMatch, teamNames } from '@/lib/queries';
+import { getMatch } from '@/lib/queries';
 import { requireViewer } from '@/lib/session';
-import { formatDay, formatTime, formatWeekday, hasStarted, TEAM_TEXT, type Team } from '@/lib/utils';
+import { formatDay, formatTime, formatWeekday, hasStarted, TEAM_TEXT, teamNames, type Team } from '@/lib/utils';
 
 export default async function MatchPage({ params }: PageProps<'/mac/[id]'>) {
   const { playerId } = await requireViewer();
@@ -38,7 +38,7 @@ export default async function MatchPage({ params }: PageProps<'/mac/[id]'>) {
         )}
         {match.status === 'CANCELLED' && <p className="rounded-xl bg-red-50 px-3 py-2 font-semibold text-red-700">Bu maç iptal edildi.</p>}
       </section>
-      {mine && <Attendance matchId={match.id} team={mine} editable={editable} />}
+      {mine && <Attendance matchId={match.id} version={match.roster_version} team={mine} editable={editable} />}
       <div className="grid gap-4 sm:grid-cols-2">
         <TeamList title="Mavi Takım" names={teamNames(rows, 'BLUE')} color="blue" max={7} />
         <TeamList title="Turuncu Takım" names={teamNames(rows, 'ORANGE')} color="orange" max={7} />
@@ -57,7 +57,7 @@ const MINE_STYLE: Record<Team, string> = {
 };
 
 /** Oyuncunun bu maçtaki durumu ve katılım bildirimi. */
-function Attendance({ matchId, team, editable }: { matchId: number; team: Team; editable: boolean }) {
+function Attendance({ matchId, version, team, editable }: { matchId: number; version: number; team: Team; editable: boolean }) {
   const away = team === 'UNAVAILABLE';
   return (
     <section className="card space-y-3" aria-labelledby="durumum">
@@ -72,6 +72,9 @@ function Attendance({ matchId, team, editable }: { matchId: number; team: Team; 
           action={setAttendance}
           confirm={away ? 'Bu maça tekrar katılabileceğini bildirmek istediğine emin misin? Yedek listesine ekleneceksin.' : 'Bu maça katılamayacağını bildirmek istediğine emin misin?'}
           className="space-y-2"
+          // Paylaşım yalnızca "gelemeyeceğim" bildirimi kayıtlıyken ve kadro o andan beri değişmemişken görünür.
+          share="WhatsApp'ta Paylaş"
+          shareKey={away ? String(version) : undefined}
         >
           <input type="hidden" name="id" value={matchId} />
           <input type="hidden" name="available" value={away ? '1' : '0'} />

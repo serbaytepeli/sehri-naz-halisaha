@@ -5,12 +5,32 @@ import { usePathname } from 'next/navigation';
 import { startTransition, useActionState, useState, type ReactNode } from 'react';
 import type { State } from '@/app/actions';
 import { BallIcon, ResultText, SettingsIcon, TrophyIcon, UserIcon } from '@/components/ui';
+import { canShare, whatsappUrl } from '@/lib/share';
 import { resultBlockReason, rosterChanged, type Result, type Roster, type Team } from '@/lib/utils';
 
 type Action = (state: State, fd: FormData) => Promise<State>;
 
-/** Server action formu: bekleme durumunda tekrar gönderimi engeller, hata/başarı mesajı ve isteğe bağlı onay gösterir. */
-export function Form({ action, children, confirm, className }: { action: Action; children: ReactNode; confirm?: string; className?: string }) {
+/**
+ * Server action formu: bekleme durumunda tekrar gönderimi engeller, hata/başarı mesajı ve isteğe bağlı onay gösterir.
+ * share/shareKey: işlem başarılıysa sunucunun ürettiği WhatsApp mesajı, yalnızca mesajın dayandığı kayıt
+ * (state.share.key) sayfadaki güncel kayıtla (shareKey) aynıysa gösterilir. Kayıt değişince veya kaydedilmemiş
+ * değişiklik varken (shareKey verilmez) paylaşım düğmesi kaybolur; eski bilgi paylaşılmaz.
+ */
+export function Form({
+  action,
+  children,
+  confirm,
+  className,
+  share,
+  shareKey,
+}: {
+  action: Action;
+  children: ReactNode;
+  confirm?: string;
+  className?: string;
+  share?: string;
+  shareKey?: string;
+}) {
   const [state, formAction, pending] = useActionState(action, null);
   return (
     <form
@@ -26,7 +46,7 @@ export function Form({ action, children, confirm, className }: { action: Action;
       <fieldset disabled={pending} className="contents">
         {children}
       </fieldset>
-      <p role="status" aria-live="polite" className="w-full text-sm empty:hidden">
+      <p role="status" aria-live="polite" className="col-span-full w-full text-sm empty:hidden">
         {pending ? (
           <span className="text-gray-500">İşleniyor…</span>
         ) : state?.error ? (
@@ -35,7 +55,107 @@ export function Form({ action, children, confirm, className }: { action: Action;
           <span className="font-medium text-green-700">✓ {state.ok}</span>
         ) : null}
       </p>
+      {!pending && share && state?.share && canShare(state.share, shareKey) && (
+        <ShareBox key={state.share.text} label={share} text={state.share.text} />
+      )}
     </form>
+  );
+}
+
+const SHARE_LINK =
+  'inline-flex min-h-11 items-center justify-center rounded-xl bg-[#25D366] px-4 py-2 text-center text-sm font-semibold text-[#0b3d20] sm:flex-1 hover:bg-[#1ebe5b] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-green-800 disabled:cursor-wait disabled:opacity-60';
+
+/**
+ * WhatsApp paylaşımı: yalnızca kullanıcı tıklayınca WhatsApp açılır; grubu kullanıcı seçer. Gönderim garanti edilmez.
+ * text: mesaj hazır (işlem yanıtından). load: mesaj tıklama anında sunucudan, en son kayıtlı veriden alınır.
+ */
+function ShareBox({ label, text, load }: { label: string; text?: string; load?: () => Promise<State> }) {
+  const [shown, setShown] = useState(text);
+  const [note, setNote] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  /** Güncel mesaj: load varsa sunucudan yeniden alınır (eski mesaj kullanılmaz). */
+  const fresh = async () => {
+    if (!load) return text!;
+    const r = await load();
+    if (!r?.share) throw new Error(r?.error ?? 'Mesaj hazırlanamadı. Sayfayı yenileyip tekrar deneyin.');
+    setShown(r.share.text);
+    return r.share.text;
+  };
+  const run = async (fn: () => Promise<void>) => {
+    setBusy(true);
+    setNote(null);
+    try {
+      await fn();
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="col-span-full w-full space-y-2 rounded-xl border border-green-200 bg-green-50 p-3">
+      <div className="flex flex-col gap-2 sm:flex-row">
+        {load ? (
+          <button
+            type="button"
+            disabled={busy}
+            className={SHARE_LINK}
+            onClick={() => {
+              // Sekme tıklama anında açılır (açılır pencere engeline takılmaz), mesaj gelince WhatsApp adresine gider.
+              const tab = window.open('', '_blank');
+              if (tab) tab.opener = null;
+              run(async () => {
+                try {
+                  const url = whatsappUrl(await fresh());
+                  if (tab) tab.location.href = url;
+                  else setNote({ ok: false, msg: 'WhatsApp açılamadı. Mesajı kopyalayıp gruba yapıştırabilirsin.' });
+                } catch (e) {
+                  tab?.close();
+                  setNote({ ok: false, msg: (e as Error).message });
+                }
+              });
+            }}
+          >
+            {busy ? 'Hazırlanıyor…' : label}
+          </button>
+        ) : (
+          <a href={whatsappUrl(text!)} target="_blank" rel="noopener noreferrer" className={SHARE_LINK}>
+            {label}
+          </a>
+        )}
+        <button
+          type="button"
+          disabled={busy}
+          className="btn-light text-sm sm:shrink-0"
+          onClick={() =>
+            run(async () => {
+              let msg: string;
+              try {
+                msg = await fresh();
+              } catch (e) {
+                return setNote({ ok: false, msg: (e as Error).message });
+              }
+              try {
+                await navigator.clipboard.writeText(msg);
+                setNote({ ok: true, msg: 'Mesaj panoya kopyalandı.' });
+              } catch {
+                setNote({ ok: false, msg: 'Mesaj kopyalanamadı. Aşağıdaki metni seçip elle kopyalayabilirsin.' });
+              }
+            })
+          }
+        >
+          Mesajı Kopyala
+        </button>
+      </div>
+      <p className="text-xs text-gray-600">WhatsApp açıldığında halısaha grubunu seçerek mesajı gönderebilirsin.</p>
+      <p role="status" aria-live="polite" className="text-xs empty:hidden">
+        {note && <span className={`font-medium ${note.ok ? 'text-green-700' : 'text-red-600'}`}>{note.msg}</span>}
+      </p>
+      {shown && (
+        <details open={note?.ok === false} className="text-xs text-gray-700">
+          <summary className="cursor-pointer select-none">Mesajı göster</summary>
+          <pre className="mt-2 whitespace-pre-wrap break-words rounded-lg bg-white p-2 font-sans">{shown}</pre>
+        </details>
+      )}
+    </div>
   );
 }
 
@@ -101,10 +221,12 @@ type MatchToolsProps = {
   initial: Record<number, Team>;
   saveRoster: Action;
   setResult: Action;
+  /** Kadro paylaşım mesajı: tıklama anında en son kayıtlı kadrodan (admin). */
+  shareRoster: (matchId: number) => Promise<State>;
 };
 
 /** Sonuç ve kadro yönetimi. Sonuç butonları kayıtlı kadroya ve maç saatine göre açılır; asıl kontrol veritabanındadır. */
-export function MatchTools({ matchId, version, completed, cancelled, started, result, players, initial, saveRoster, setResult }: MatchToolsProps) {
+export function MatchTools({ matchId, version, completed, cancelled, started, result, players, initial, saveRoster, setResult, shareRoster }: MatchToolsProps) {
   const [teams, setTeams] = useState<Roster>(initial);
   // Sunucudaki kayıtlı kadro değiştiğinde (kayıt sonrası revalidation, başka sekme/admin) ekrandaki kadro ona eşitlenir.
   // Effect veya yeniden mount yok: React'in "render sırasında state ayarlama" kalıbı; başarı mesajı korunur.
@@ -114,6 +236,13 @@ export function MatchTools({ matchId, version, completed, cancelled, started, re
     setTeams(initial);
   }
   const [query, setQuery] = useState('');
+  // Son kadro kaydı başarısız olduysa (ör. eski sürüm) kadro paylaşımı, yeni bir başarılı kayda kadar gizlenir.
+  const [saveFailed, setSaveFailed] = useState(false);
+  const save: Action = async (state, fd) => {
+    const r = await saveRoster(state, fd);
+    setSaveFailed(!!r?.error);
+    return r;
+  };
   const count = (t: Team) => Object.values(teams).filter((v) => v === t).length;
   const dirty = rosterChanged(saved, teams);
   const blocked = resultBlockReason({ cancelled, started }, saved, teams);
@@ -135,7 +264,13 @@ export function MatchTools({ matchId, version, completed, cancelled, started, re
               Kayıtlı sonuç: <ResultText result={result} />
             </p>
           )}
-          <Form action={setResult} confirm={completed ? 'Maç sonucu değiştirilecek. Emin misiniz?' : 'Sonuç kaydedilecek. Emin misiniz?'} className="grid grid-cols-3 gap-2">
+          <Form
+            action={setResult}
+            confirm={completed ? 'Maç sonucu değiştirilecek. Emin misiniz?' : 'Sonuç kaydedilecek. Emin misiniz?'}
+            className="grid grid-cols-3 gap-2"
+            share="Maç Sonucunu WhatsApp'ta Paylaş"
+            shareKey={result ?? undefined}
+          >
             <input type="hidden" name="id" value={matchId} />
             {(
               [
@@ -163,7 +298,7 @@ export function MatchTools({ matchId, version, completed, cancelled, started, re
         <h3 className="font-semibold">{completed ? 'Kadro Düzeltme' : 'Takımlar ve Yedekler'}</h3>
         {completed && <p className="text-sm text-gray-600">Bu maç tamamlandı. Kadro değişikliği istatistikleri yeniden hesaplar; her iki takımda 7 oyuncu kalmalıdır.</p>}
         <Form
-          action={saveRoster}
+          action={save}
           className="space-y-3"
           confirm={confirmSave.length ? `${confirmSave.join(' ')} Emin misiniz?` : undefined}
         >
@@ -229,6 +364,11 @@ export function MatchTools({ matchId, version, completed, cancelled, started, re
             {completed ? 'Kadroyu Düzelt' : 'Kadroyu Kaydet'}
           </button>
         </Form>
+        {/* Kayıtlı kadro (eksik veya boş da olabilir) paylaşılabilir; kaydedilmemiş değişiklik, başarısız kayıt,
+            iptal, başlamış veya tamamlanmış maçta gizlenir. Mesaj tıklama anında sunucuda güncel kadrodan üretilir. */}
+        {!dirty && !saveFailed && !completed && !cancelled && !started && (
+          <ShareBox label="Kadroları WhatsApp'ta Paylaş" load={() => shareRoster(matchId)} />
+        )}
       </div>
     </>
   );
