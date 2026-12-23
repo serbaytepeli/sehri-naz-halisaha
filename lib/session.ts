@@ -5,6 +5,7 @@ import {
   adminFingerprint,
   adminSessionValid,
   hashKey,
+  safeEqual,
   SESSION_MAX_AGE,
   signToken,
   verifyToken,
@@ -38,26 +39,52 @@ export async function clearSessions() {
   const c = await cookies();
   c.delete(COOKIE.player);
   c.delete(COOKIE.admin);
+  c.delete(DEVICE);
 }
 
-/** Admin oturumu her istekte veritabanından doğrulanır: hesap aktif ve şifre değişmemiş olmalı. */
-async function adminValid(token: string | undefined): Promise<boolean> {
+/**
+ * Bu cihazın bildirim aboneliği (push_subscriptions.id), imzalı ve httpOnly çerezde. Çıkışta bu cihazın aboneliğini
+ * silmek için kullanılır (paylaşılan cihazda çıkış yapan adminin bildirimleri o cihaza gelmeye devam etmez).
+ * İmza sayesinde çerez değiştirilerek başka bir aboneliğin id'si verilemez.
+ */
+const DEVICE = 'bildirim';
+const deviceSig = (id: number) => hashKey(`push:${id}`, secret());
+
+export async function setDeviceSubscription(id: number) {
+  (await cookies()).set(DEVICE, `${id}.${deviceSig(id)}`, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: process.env.NODE_ENV === 'production',
+    path: '/',
+    maxAge: 60 * 60 * 24 * 400,
+  });
+}
+
+export async function deviceSubscription(): Promise<number | null> {
+  const [id, sig] = ((await cookies()).get(DEVICE)?.value ?? '').split('.');
+  const n = Number(id);
+  return Number.isSafeInteger(n) && n > 0 && typeof sig === 'string' && safeEqual(sig, deviceSig(n)) ? n : null;
+}
+
+/** Admin oturumu her istekte veritabanından doğrulanır: hesap aktif ve şifre değişmemiş olmalı. Geçerliyse admin id'si. */
+async function adminValid(token: string | undefined): Promise<number | null> {
   const p = verifyToken(token, 'admin', secret());
-  if (!p || typeof p.id !== 'number') return false; // admin id'si olmayan eski oturumlar yeniden giriş ister
+  if (!p || typeof p.id !== 'number') return null; // admin id'si olmayan eski oturumlar yeniden giriş ister
   try {
     const row = must<AdminRow | null>(
       await db().from('admins').select('id, password_hash, is_active').eq('id', p.id).maybeSingle(),
     );
-    return adminSessionValid(p, row, secret());
+    return adminSessionValid(p, row, secret()) ? p.id : null;
   } catch {
-    return false; // doğrulanamazsa yetki verilmez
+    return null; // doğrulanamazsa yetki verilmez
   }
 }
 
 export const getViewer = cache(async () => {
   const c = await cookies();
   const player = verifyToken(c.get(COOKIE.player)?.value, 'player', secret());
-  return { playerId: player?.id ?? null, admin: await adminValid(c.get(COOKIE.admin)?.value) };
+  const adminId = await adminValid(c.get(COOKIE.admin)?.value);
+  return { playerId: player?.id ?? null, admin: adminId !== null, adminId };
 });
 
 /** Oyuncu veya admin girişi yoksa giriş sayfasına yönlendirir. */

@@ -13,7 +13,10 @@ const PUBLIC = ['playerLogin', 'adminLogin', 'logout', 'setAttendance'];
 test('oyuncu admin işlemi yapamaz: tüm admin action\'ları sunucuda admin() kontrolünden geçer', () => {
   const actions = [...SOURCE.matchAll(/export async function (\w+)\(/g)].map((m) => m[1]);
   const adminActions = actions.filter((a) => !PUBLIC.includes(a));
-  assert.deepEqual(adminActions.sort(), ['createMatch', 'saveRoster', 'setMatchStatus', 'setResult', 'shareRoster', 'togglePlayer', 'updateMatchDate']);
+  assert.deepEqual(adminActions.sort(), [
+    'createMatch', 'pushStatus', 'removePushSubscription', 'savePushSubscription', 'saveRoster', 'sendTestPush',
+    'setMatchStatus', 'setResult', 'shareRoster', 'togglePlayer', 'updateMatchDate',
+  ]);
   for (const name of adminActions) {
     const start = SOURCE.indexOf(`export async function ${name}(`);
     const end = SOURCE.indexOf('\nexport ', start + 1);
@@ -29,7 +32,8 @@ test('oyuncu admin işlemi yapamaz: tüm admin action\'ları sunucuda admin() ko
 
 test('service role anahtarı istemciye açılmaz', () => {
   const files = ['lib/db.ts', '.env.example', 'components/client.tsx', 'app/layout.tsx'].map((f) => readFileSync(new URL(`../${f}`, import.meta.url), 'utf8'));
-  for (const src of files) assert.ok(!/NEXT_PUBLIC_\w*(SUPABASE|SERVICE|SECRET|KEY)/.test(src.replace(/#.*$/gm, '')));
+  // Tek istisna: VAPID AÇIK anahtarı (tarayıcının push aboneliği için gerekir, gizli değildir).
+  for (const src of files) assert.ok(!/NEXT_PUBLIC_\w*(SUPABASE|SERVICE|SECRET|KEY)/.test(src.replace(/#.*$/gm, '').replaceAll('NEXT_PUBLIC_VAPID_PUBLIC_KEY', '')));
   // İstemci bileşenleri veritabanı veya oturum modüllerini içe aktarmaz.
   assert.ok(!/@\/lib\/(db|session|crypto)/.test(files[2]));
 });
@@ -42,8 +46,8 @@ test('admin girişi ve yetkisi yalnızca admins tablosundan doğrulanır (ortam 
   assert.match(SOURCE, /if \(!checkAdminLogin\(row, str\(fd, 'password'\)\)\) return/);
   assert.match(SOURCE, /setSession\('admin', row\.id, row\.password_hash\)/);
   // getViewer().admin her istekte adminSessionValid ile veritabanından doğrulanır.
-  assert.match(session, /admin: await adminValid\(/);
-  assert.match(session, /from\('admins'\)[\s\S]*eq\('id', p\.id\)[\s\S]*return adminSessionValid\(p, row, secret\(\)\);/);
+  assert.match(session, /const adminId = await adminValid\(c\.get\(COOKIE\.admin\)\?\.value\);\s*return \{ playerId: player\?\.id \?\? null, admin: adminId !== null, adminId \};/);
+  assert.match(session, /from\('admins'\)[\s\S]*eq\('id', p\.id\)[\s\S]*return adminSessionValid\(p, row, secret\(\)\) \? p\.id : null;/);
   // Hız sınırı korunur.
   assert.match(SOURCE, /rateLimit\(await clientKey\('admin'\), 5, 900\);\s*await rateLimit\('admin:all', 50, 3600\);/);
 });
@@ -57,11 +61,11 @@ test('katılım bildirimi yalnızca oturumdaki oyuncu için yapılır; istemcide
   assert.match(body, /const \{ playerId \} = await getViewer\(\);\s*if \(!playerId\) return \{ error: 'Bu işlem için oyuncu girişi gerekir\.' \};/);
   assert.ok(body.indexOf('if (!playerId)') < body.indexOf('db()'));
   assert.match(body, /const matchId = id\(fd\);/);
-  assert.match(body, /rpc\('set_attendance', \{ p_match: matchId, p_player: playerId, p_available: available \}\)/);
+  assert.match(body, /rpc\('set_attendance_event', \{ p_match: matchId, p_player: playerId, p_available: available \}\)/);
   // Formdan yalnızca maç id'si ve yön okunur.
   assert.deepEqual([...body.matchAll(/fd(?:, |\.get\()'(\w+)'/g)].map((m) => m[1]), ['available']);
-  // Önceki liste de yalnızca oturumdaki oyuncu için okunur (paylaşımda tekrar bildirimi ayırt etmek için).
-  const rest = body.replace(/p_player: playerId/, '').replace(".eq('player_id', playerId)", '');
+  // Önceki liste aynı veritabanı işleminde, yalnızca oturumdaki oyuncu için okunur (set_attendance_event).
+  const rest = body.replace(/p_player: playerId/, '');
   assert.ok(!/player_id|playerId'|'player'/.test(rest));
 });
 
@@ -81,7 +85,7 @@ test('sürüm, id, katılım yönü ve oyuncu listesi katı doğrulanır (eksik 
   assert.match(body('sourcePlayers'), /parseIdList\(fd\.get\('source_players'\)\);\s*if \(!ids\) throw/);
   const attendance = body('setAttendance');
   assert.match(attendance, /const available = parseFlag\(fd\.get\('available'\)\);\s*if \(available === null\) return \{ error:/);
-  assert.ok(attendance.indexOf('available === null') < attendance.indexOf("rpc('set_attendance'"));
+  assert.ok(attendance.indexOf('available === null') < attendance.indexOf("rpc('set_attendance_event'"));
   // Eski gevşek dönüşümler kalmadı.
   assert.ok(!/Number\(fd\.get\(/.test(SOURCE));
   assert.ok(!/str\(fd, 'available'\)/.test(SOURCE));
@@ -105,10 +109,10 @@ test('WhatsApp paylaşımı: mesaj yalnızca başarılı işlemden sonra, kayıt
   // Oyuncu paylaşımı: yalnızca "gelemeyeceğim" yönünde, gerçek değişiklikte ve kendi kaydı için.
   const att = body('setAttendance');
   const share = att.indexOf('attendanceShare(');
-  assert.ok(att.indexOf("rpc('set_attendance'") < share);
+  assert.ok(att.indexOf("rpc('set_attendance_event'") < share);
   assert.ok(att.indexOf('if (!available) {') < share && share < att.indexOf("return { ok: team === 'SUBSTITUTE'"), 'tekrar katılımda paylaşım yok');
-  assert.match(att, /if \(!before \|\| before\.team === 'UNAVAILABLE'\) return \{ ok \};/);
-  assert.match(att, /attendanceShare\(m, playerId, before\.team\)/);
+  assert.match(att, /if \(!from \|\| from === 'UNAVAILABLE'\) return \{ ok \};/);
+  assert.match(att, /attendanceShare\(m, playerId, from\)/);
   // Paylaşım başka hiçbir action'da üretilmez; hata yanıtında share yok.
   assert.equal([...SOURCE.matchAll(/withShare\(/g)].length, 2);
   assert.match(SOURCE, /catch \(e\) \{\s*return \{ error: errorMessage\(e\) \};/);

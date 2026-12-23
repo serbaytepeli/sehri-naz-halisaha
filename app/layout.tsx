@@ -7,6 +7,8 @@ import './globals.css';
 export const metadata: Metadata = {
   title: 'Şehri Naz Halısaha Grubu',
   description: 'Her çarşamba 22.00 halısaha maçları, takımlar ve liderlik tablosu.',
+  // iPhone/iPad ana ekran uygulaması (Web Push için gerekli). Simge: app/apple-icon.png, bildirim: app/manifest.ts.
+  appleWebApp: { capable: true, title: 'Şehri Naz', statusBarStyle: 'black-translucent' },
 };
 
 // viewport-fit=cover: içerik çentik / Dynamic Island alanına uzanır; güvenli boşluklar CSS'te env() ile verilir.

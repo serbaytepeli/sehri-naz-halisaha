@@ -8,6 +8,7 @@ Her çarşamba 22.00'de oynanan 7'ye 7 halısaha maçlarını yönetmek için ba
 - **Admin:** maç oluşturur (isterse önceki maçın kadrosunu kopyalayarak), tarihini değiştirir, takımları, yedekleri ve gelemeyecekleri belirler, maçı iptal eder veya tekrar planlar, sonucu girer veya düzeltir, oyuncuları aktif ya da pasif yapar.
 
 - **WhatsApp paylaşımı:** katılım bildirimi, maç kadrosu (tam kadro veya eksik oyuncu duyurusu) ve maç sonucu için hazır mesajı WhatsApp'ta tek tıkla paylaşma (bkz. 12.2). Mesajı gönderen kullanıcıdır; otomatik gönderim yoktur.
+- **Admin bildirimleri (Web Push):** oyuncu "gelemeyeceğim" dediğinde, kadrolar 7+7 tamamlandığında veya tam kadroda eksiklik oluştuğunda adminlerin telefonuna (iPhone/iPad ana ekran uygulaması, Android Chrome) otomatik bildirim gider (bkz. 16).
 
 İstatistikler ayrı sayaçlarda tutulmaz. Tamamlanan maçlardan her seferinde yeniden hesaplanır, bu yüzden sonuç düzeltildiğinde liderlik tablosu kendiliğinden doğru olur.
 
@@ -17,13 +18,16 @@ Her çarşamba 22.00'de oynanan 7'ye 7 halısaha maçlarını yönetmek için ba
 - Supabase PostgreSQL (yalnızca veritabanı olarak kullanılır, Supabase Auth yoktur)
 - Vercel Hobby (barındırma)
 - Testler: Node.js'in kendi test aracı (`node:test`) ve gömülü PostgreSQL (PGlite)
+- Admin bildirimleri: standart Web Push (servis çalışanı + VAPID), sunucuda `web-push` paketi. Firebase SDK, ücretli servis veya ek sunucu yoktur.
 
 Proje yapısı:
 
 ```
 app/                 Sayfalar ve server action'lar (app/actions.ts)
 components/          Arayüz bileşenleri
-lib/                 Yardımcılar (oturum, veritabanı, tarih/telefon işlemleri, WhatsApp mesajları: lib/share.ts)
+lib/                 Yardımcılar (oturum, veritabanı, tarih/telefon işlemleri, WhatsApp mesajları: lib/share.ts,
+                     admin bildirimleri: lib/push.ts ve lib/notify.ts)
+public/              Servis çalışanı (sw.js, yalnızca bildirimler) ve uygulama simgeleri
 supabase/migrations/ SQL migration dosyası
 tests/               Otomatik testler
 scripts/             Admin şifre hash'i üretme aracı
@@ -71,8 +75,9 @@ npm run build
 3. Yeni bir sorgu açıp `supabase/migrations/0002_result_after_start.sql` dosyasını aynı şekilde çalıştırın.
 4. Yeni bir sorgu açıp `supabase/migrations/0003_multiple_admins.sql` dosyasını aynı şekilde çalıştırın.
 5. Yeni bir sorgu açıp `supabase/migrations/0004_match_attendance.sql` dosyasını aynı şekilde çalıştırın.
-6. **Table Editor**'da `players`, `matches`, `match_players`, `rate_limits` ve `admins` tablolarının oluştuğunu kontrol edin.
-7. Bölüm 7'deki "Admin ekleme" adımıyla ilk admin hesabını oluşturun.
+6. Yeni bir sorgu açıp `supabase/migrations/0005_push_notifications.sql` dosyasını aynı şekilde çalıştırın.
+7. **Table Editor**'da `players`, `matches`, `match_players`, `rate_limits`, `admins` ve `push_subscriptions` tablolarının oluştuğunu kontrol edin.
+8. Bölüm 7'deki "Admin ekleme" adımıyla ilk admin hesabını oluşturun.
 
 Bu migration tüm tablolarda RLS'yi açar ve `anon` ile `authenticated` rollerinin tüm yetkilerini kaldırır. Tarayıcıdan veritabanına doğrudan erişilemez. Bütün işlemler Next.js sunucusundan, gizli anahtarla yapılır.
 
@@ -155,6 +160,45 @@ Geri dönüş: sorun olursa Vercel → Deployments → önceki deployment → **
 - Ekran açıldıktan sonra bir oyuncu "gelemeyeceğim" dediyse ve eski ekranla kaydedilen kadro o oyuncuyu hâlâ takımda veya yedekte gösteriyorsa kayıt yapılmaz: "Bu kayıt, maça gelemeyeceğini bildiren bir oyuncuyu takıma veya yedeğe alıyor… Sayfayı yenileyip tekrar deneyin." Sayfa yenilenince kayıt yapılabilir.
 - Gelemeyecek bir oyuncuyu tekrar kadroya almak (bildirimi geçersiz kılmak) yalnızca yeni sürümden yapılabilir. Yeni sürüme dönüldüğünde bütün bilgiler yerindedir.
 
+### 6.4. Mevcut kurulumu güncelleme: `0005_push_notifications.sql` (admin bildirimleri)
+
+Bu migration yalnızca **ekler**; mevcut tablolara, fonksiyonlara ve verilere dokunmaz, tekrar çalıştırılması güvenlidir:
+
+- `push_subscriptions` tablosu: adminlerin cihaz abonelikleri (`id`, `admin_id` → `admins`, benzersiz `endpoint`, `p256dh`, `auth`, `created_at`, `updated_at`, `last_success_at`). RLS açık, politika yok; `anon` ve `authenticated` (oyuncular, ziyaretçiler) hiçbir satıra erişemez, yalnızca sunucu (`service_role`) okur/yazar. Admin silinirse abonelikleri de silinir.
+- `roster_snapshot`, `save_roster_event` ve `set_attendance_event` fonksiyonları: mevcut `save_roster` (7 parametre) ve `set_attendance` fonksiyonlarını **aynı işlemde ve aynı maç kilidiyle** çağırıp işlemden önceki ve sonraki kadro sayılarını döndürür. Bildirim kararı bu sayılardan verilir (eşzamanlı işlemler sıraya girer, her işlem kendi gerçek önceki/sonraki durumunu görür). Yalnızca `service_role` çalıştırabilir.
+- `save_roster` ve `set_attendance` **değişmez**: şu an yayında olan sürüm migration'dan sonra aynen çalışır.
+
+Migration öncesi kontrol (SQL Editor, yalnızca okur):
+
+```sql
+select
+  (select count(*) from pg_proc where proname = 'save_roster') as kadro_fonksiyonu,   -- 2 (0004 uygulanmış olmalı)
+  (select count(*) from pg_proc where proname = 'set_attendance') as katilim_fonksiyonu, -- 1
+  to_regclass('admins') as admins_tablosu,                                             -- admins
+  to_regclass('push_subscriptions') as push_tablosu;                                   -- boş (henüz yok)
+```
+
+İlk iki sayı 2 ve 1 değilse önce 6.1–6.3'teki migration'ları sırayla çalıştırın.
+
+Sıra:
+
+1. SQL Editor → **New query** → `supabase/migrations/0005_push_notifications.sql` dosyasının tüm içeriğini yapıştırıp **Run**. "Success. No rows returned" görmelisiniz.
+2. Doğrulama:
+
+   ```sql
+   select
+     (select count(*) from pg_proc where proname in ('roster_snapshot', 'save_roster_event', 'set_attendance_event')) as yeni_fonksiyon, -- 3
+     (select relrowsecurity from pg_class where relname = 'push_subscriptions') as rls,                                             -- true
+     has_table_privilege('anon', 'push_subscriptions', 'select') as anon_erisimi,                                                  -- false
+     has_function_privilege('anon', 'set_attendance_event(bigint, bigint, boolean)', 'execute') as anon_fonksiyon,                 -- false
+     (select count(*) from push_subscriptions) as abonelik;                                                                          -- 0
+   ```
+
+3. Sitenin eskisi gibi çalıştığını kontrol edin (ana sayfa, admin paneli, kadro kaydı).
+4. Bundan sonra Bölüm 16.4'teki sırayla devam edin (VAPID değişkenleri, merge, yayın).
+
+Geri dönüş: migration'ın geri alınması gerekmez; eski sürüm yeni tabloyu ve fonksiyonları kullanmaz (bkz. 16.9).
+
 ## 7. Admin hesaplarını yönetme
 
 Admin hesapları `admins` tablosunda tutulur ve **Supabase SQL Editor**'dan yönetilir. Deploy gerekmez: değişiklik bir sonraki istekte geçerli olur. Bütün aktif adminlerin yetkileri aynıdır. Tablo yalnızca sunucudan okunabilir; tarayıcıdan (anon/authenticated) erişim kapalıdır.
@@ -216,6 +260,11 @@ Kullanıcı adları büyük/küçük harfe duyarlıdır. Hesap silmek yerine pas
 | `SUPABASE_URL` | Supabase Project URL |
 | `SUPABASE_SERVICE_ROLE_KEY` | Supabase Secret key veya service_role anahtarı. **Yalnızca sunucuda kullanılır, `NEXT_PUBLIC_` ile başlatmayın.** |
 | `SESSION_SECRET` | Oturum çerezlerini imzalamak için en az 32 karakterlik rastgele değer. Üretmek için: `openssl rand -base64 48` |
+| `NEXT_PUBLIC_VAPID_PUBLIC_KEY` | İsteğe bağlı. Web Push **açık** anahtarı (tarayıcıya gönderilir, gizli değildir). Bölüm 16.2. |
+| `VAPID_PRIVATE_KEY` | İsteğe bağlı. Web Push **özel** anahtarı. **Yalnızca sunucuda; `NEXT_PUBLIC_` ile başlatmayın, commit etmeyin.** |
+| `VAPID_SUBJECT` | İsteğe bağlı. Push servislerinin ulaşabileceği iletişim adresi: `mailto:adiniz@example.com` veya `https://...` |
+
+Üç VAPID değişkeninden biri eksik veya hatalıysa uygulama bildirimsiz, normal şekilde çalışır; Yönetim panelinde "Bildirim servisi henüz yapılandırılmadı" yazar.
 
 Lokal ortamda bu değerler `.env.local` dosyasına yazılır. `.env*` dosyaları `.gitignore` kapsamındadır ve asla commit edilmez. Yalnızca `.env.example` repoda bulunur.
 
@@ -227,7 +276,7 @@ Lokal ortamda bu değerler `.env.local` dosyasına yazılır. `.env*` dosyaları
 
 ## 10. Vercel deployment işlemleri
 
-1. Import ekranında (veya sonradan Project → Settings → Environment Variables) adım 8'deki üç değişkeni **Production** ortamı için ekleyin.
+1. Import ekranında (veya sonradan Project → Settings → Environment Variables) adım 8'deki üç zorunlu değişkeni (ve isterseniz üç VAPID değişkenini, bkz. 16.3) **Production** ortamı için ekleyin.
 2. **Deploy** düğmesine basın.
 3. Size `https://<proje-adı>.vercel.app` adresi verilir. Özel domain gerekmez.
 4. Sonraki her `main` güncellemesi otomatik olarak yeniden yayınlanır. Ortam değişkenlerini değiştirirseniz **Deployments → Redeploy** yapın.
@@ -365,12 +414,14 @@ https://sehri-naz-halisaha.vercel.app/mac/1
 10. **WhatsApp paylaşımı:** kadronuzdaki bir maçta "gelemeyeceğim" deyin; **WhatsApp'ta Paylaş** düğmesine basın, WhatsApp'ta mesajın ad soyadınızı, tarih/saati, takım sayılarını ve `https://sehri-naz-halisaha.vercel.app/mac/<id>` bağlantısını içerdiğini görün. Göndermek istemiyorsanız grubu seçmeden kapatın. Ardından **Tekrar katılabilirim** deyin (paylaşım kutusu çıkmamalı). Admin olarak eksik kadroda **Kadroları WhatsApp'ta Paylaş**'ın eksik oyuncu duyurusunu, 7/7 kadroda **KADROLAR HAZIR!** mesajını açtığını; sonuç girince **Maç Sonucunu WhatsApp'ta Paylaş** düğmesinin çıktığını ve **Mesajı Kopyala**'nın çalıştığını kontrol edin.
 11. **Panoya kopyalama (Safari, iPhone, Chrome, Android):** her cihazda admin olarak eksik kadroda **Mesajı Kopyala**'ya basın; "✓ Mesaj panoya kopyalandı." yazmalı ve WhatsApp'a yapıştırınca 7 numaralı yer, `❌ BOŞ` satırları ve kalın başlıklar görünmeli. "kopyalanamadı" uyarısı çıkarsa **Hazırlanan Mesajı Kopyala** ile tekrar deneyin; bu da olmazsa metni kutudan elle kopyalayın ve durumu (cihaz, tarayıcı, sürüm) not edin.
 12. **Telefondan WhatsApp (iPhone ve Android):** admin olarak eksik kadroda **Kadroları WhatsApp'ta Paylaş** → **WhatsApp Uygulamasında Aç**'a dokunun. WhatsApp ara sayfa olmadan açılmalı, kişi/grup seçim ekranı gelmeli; grubu seçince mesaj (7 numaralı yer, `❌ BOŞ`, kalın başlıklar, bağlantı) hazır olmalı. Göndermek istemiyorsanız göndermeden çıkın. **Diğer Uygulamalarla Paylaş** menüsünü açıp kapatın (hata çıkmamalı). Oyuncu olarak "gelemeyeceğim" deyip **WhatsApp'ta Paylaş**'ın tek dokunuşla WhatsApp'ı açtığını kontrol edin.
+13. **Admin bildirimleri:** Bölüm 16.7'deki iki adminli test adımlarını uygulayın.
 
 ## 14. Ücretsiz planların bilinen sınırlamaları
 
 - **Supabase Free:** 500 MB veritabanı (bu proje için fazlasıyla yeterli). **7 gün boyunca hiç istek gelmezse proje duraklatılır.** Site her hafta kullanıldığı için bu genelde olmaz. Uzun bir aradan sonra Supabase Dashboard'dan **Restore project** ile tekrar başlatın. Free planda otomatik yedek indirme yoktur. İsterseniz ara sıra Table Editor'dan CSV dışa aktarın.
 - **Vercel Hobby:** yalnızca ticari olmayan kullanım içindir (bu proje uygun). Fonksiyon süresi ve aylık kullanım limitleri bu ölçek için yeterlidir.
 - Bu projede cron job, ücretli eklenti veya özel domain kullanılmaz. WhatsApp paylaşımı ücretsiz `wa.me` bağlantısıyla yapılır (API veya Meta hesabı yok). Aylık maliyet 0 TL'dir.
+- Admin bildirimleri tarayıcıların ücretsiz push servisleri (Apple, Google FCM, Mozilla) üzerinden standart Web Push ile gönderilir. Firebase hesabı, ücretli bildirim servisi, kuyruk, cron veya ek sunucu gerekmez.
 
 ## 15. Normal oyuncuların şifresiz girişindeki güvenlik sınırlaması
 
@@ -385,3 +436,128 @@ Oyuncu girişi yalnızca **ad + soyad + telefon numarası** ile yapılır. SMS v
 - Giriş denemeleri IP başına sınırlanır (oyuncu: 10 dakikada 20, admin: 15 dakikada 5 ve saatte toplam 50). Sayaç veritabanında tutulduğu için serverless ortamda da çalışır. IP adresleri saklanmaz, yalnızca hash'leri tutulur.
 - Çerezler `HttpOnly`, `SameSite=Lax`, canlı ortamda `Secure`, HMAC ile imzalı ve sürelidir. Yazma işlemleri yalnızca Next.js Server Actions ile yapılır. Bunlar yalnızca POST kabul eder ve `Origin` başlığını kontrol eder (CSRF koruması).
 - SQL sorguları parametreli çalışır (Supabase istemcisi ve PostgreSQL fonksiyonları). React çıktıyı otomatik olarak kaçışlar (XSS koruması).
+
+## 16. Admin bildirimleri (Web Push)
+
+Adminler, kadroyla ilgili önemli değişikliklerde telefonlarına otomatik bildirim alır. Standart Web Push kullanılır: tarayıcının kendi push servisi (iPhone/iPad: Apple, Android Chrome: Google FCM), sitenin servis çalışanı (`public/sw.js`) ve VAPID anahtarları. Yerel uygulama, Firebase SDK veya ücretli servis yoktur. Bildirimler **yalnızca adminlere** gider; oyuncular abone olamaz.
+
+### 16.1. Ne zaman bildirim gelir?
+
+Bildirim, işlem veritabanına **başarıyla kaydedildikten sonra**, tüm aktif adminlerin bildirimleri etkin bütün cihazlarına gider. Sayılar kayıtlı kadrodan hesaplanır (yedekler ve gelemeyecekler takım kapasitesine sayılmaz). Tarihler İstanbul saatiyle yazılır.
+
+| Olay | Ne zaman | Bildirim metni (örnek) |
+| --- | --- | --- |
+| Oyuncu gelemeyecek | Oyuncu "Bu maça gelemeyeceğim" dedi ve durumu gerçekten değişti | ❌ Ahmet Yılmaz gelemeyeceğini bildirdi.<br>🔵 Mavi: 6/7 · 🟠 Turuncu: 7/7<br>⚠️ 1 oyuncuya ihtiyaç var. (kadro hâlâ tamsa bu satır yok) |
+| Kadrolar tamamlandı | Admin kaydıyla kadro eksikten 7+7'ye geçti (ilk kez veya eksiklikten sonra yeniden) | ✅ Kadrolar tamamlandı!<br>🔵 Mavi: 7/7 · 🟠 Turuncu: 7/7<br>📅 23 Aralık Çarşamba, 22.00 |
+| Kadroda eksiklik | Admin kaydıyla tam kadro (7+7) eksik hale geldi | ⚠️ Kadroda eksiklik oluştu!<br>🔵 Mavi: 6/7 · 🟠 Turuncu: 7/7<br>1 oyuncuya ihtiyaç var. |
+
+Bildirim **gönderilmeyen** durumlar: başarısız veya reddedilen işlem (ör. eski ekranla kayıt), kaydedilmemiş ekran değişikliği, aynı işlemin tekrarı (oyuncu zaten gelemeyecekse), "Tekrar katılabilirim", iki takım da dolu kalırken yapılan takım değişikliği veya yedek ekleme, eksik kadroda ekleme/çıkarma, iptal edilmiş, tamamlanmış veya başlamış maç, kadro kopyalanarak yeni maç oluşturulması (bir "geçiş" değildir), tarih değişikliği, iptal/yeniden planlama ve sonuç girişi. Oyuncunun gelemeyeceğini bildirmesi kadroda eksiklik de yaratırsa **tek** bildirim gider (yukarıdaki ilk satırdaki "⚠️ … oyuncuya ihtiyaç var." satırıyla). Projede ayrı bir "katılım isteği" akışı olmadığı için böyle bir bildirim de yoktur.
+
+Bildirime dokununca ilgili maçın sayfası (`/mac/<id>`) açılır; uygulama zaten açıksa o pencere öne gelir.
+
+### 16.2. VAPID anahtarlarını üretme (bir kez, kendi bilgisayarınızda)
+
+```bash
+npx web-push generate-vapid-keys --json
+```
+
+Çıktıdaki `publicKey` → `NEXT_PUBLIC_VAPID_PUBLIC_KEY`, `privateKey` → `VAPID_PRIVATE_KEY`. Özel anahtarı bir parola yöneticisinde saklayın; GitHub'a, sohbet gruplarına veya ekran görüntüsüne koymayın. Lokal geliştirme için ayrı bir anahtar çifti üretip `.env.local` dosyasına yazabilirsiniz.
+
+### 16.3. Vercel ortam değişkenleri
+
+Vercel → Project → Settings → Environment Variables → **Production**:
+
+| Değişken | Değer |
+| --- | --- |
+| `NEXT_PUBLIC_VAPID_PUBLIC_KEY` | 16.2'deki `publicKey` |
+| `VAPID_PRIVATE_KEY` | 16.2'deki `privateKey` (yalnızca sunucu) |
+| `VAPID_SUBJECT` | `mailto:` ile başlayan bir e-posta adresiniz (ör. `mailto:adiniz@example.com`) |
+
+Değişkenleri ekledikten veya değiştirdikten sonra **Deployments → Redeploy** yapın. Anahtar çiftini sonradan değiştirirseniz mevcut abonelikler çalışmaz; her admin cihazında bildirimleri yeniden etkinleştirmelidir (uygulama eski aboneliği kendisi bırakır).
+
+### 16.4. Yayın sırası
+
+1. **Migration:** Bölüm 6.4'teki `0005_push_notifications.sql` adımlarını uygulayın (şu anki sürüm etkilenmez).
+2. **Ortam değişkenleri:** 16.2–16.3. (İsterseniz bu adımı atlayıp önce bildirimsiz yayınlayabilirsiniz; uygulama normal çalışır.)
+3. **Merge:** PR'ı `main`'e merge edin; Vercel yeni sürümü yayınlar.
+4. **Kontrol:** Yönetim panelinin en altında **🔔 Bildirim Ayarları** kartı görünmeli. 16.5–16.7 ile cihazları ekleyip test edin.
+
+Migration uygulanmadan yeni sürüm yayınlanırsa kadro kaydı ve katılım bildirimi "Bir hata oluştu" verir; bu yüzden sıra önemlidir.
+
+### 16.5. iPhone / iPad'de etkinleştirme (iOS/iPadOS 16.4 veya üzeri)
+
+iPhone ve iPad'de Web Push **yalnızca ana ekrana eklenmiş uygulamada** çalışır (Safari sekmesinde çalışmaz). Yönetim panelindeki kart, uygulama ana ekranda değilse bu adımları gösterir:
+
+1. Safari'de Paylaş butonuna dokunun.
+2. Ana Ekrana Ekle seçeneğini seçin.
+3. Uygulamayı ana ekrandan açın.
+4. Bildirimleri etkinleştirin.
+
+Notlar:
+
+- Ana ekran uygulaması Safari'den **ayrı oturum** kullanır. Uygulamayı ilk açtığınızda **Yönetim** sayfasından admin olarak yeniden giriş yapın (şifre ve güvenlik kuralları aynıdır). Admin oturumu 12 saat sonra biter; bildirim almaya devam etmek için oturumun açık olması gerekmez.
+- **Bildirimleri Etkinleştir**'e dokununca iOS izin sorar; **İzin Ver** deyin. Ardından **Test Bildirimi Gönder** ile deneyin: "✅ Test bildirimi başarılı! Şehri Naz Halısaha bildirimleri etkin." yazar ve birkaç saniye içinde bildirim gelir.
+- İzni yanlışlıkla reddettiyseniz: iPhone **Ayarlar → Bildirimler → Şehri Naz** bölümünden açın ve uygulamayı yeniden açın.
+- Odak/Rahatsız Etmeyin modları bildirimleri sessize alabilir.
+
+### 16.6. Android'de etkinleştirme (Chrome)
+
+Android'de kurulum gerekmez: Chrome'da siteyi açın, admin olarak giriş yapın, Yönetim panelinin altındaki **Bildirimleri Etkinleştir**'e dokunun ve izin verin. Sonra **Test Bildirimi Gönder** ile deneyin. İsterseniz Chrome menüsü (⋮) → **Ana ekrana ekle / Uygulamayı yükle** ile uygulama gibi de kullanabilirsiniz (zorunlu değil). Kapattığınız izni Chrome → site ayarları (adres çubuğundaki simge) → Bildirimler bölümünden açabilirsiniz. Pil tasarrufu modları bildirimleri geciktirebilir.
+
+### 16.7. İki admin ile test
+
+1. **Admin 1** (ör. iPhone) ve **Admin 2** (ör. Android) kendi cihazlarında 16.5/16.6'daki gibi bildirimleri etkinleştirir ve **Test Bildirimi Gönder**'e basar. Test bildirimi **yalnızca basan adminin o cihazına** gider; diğer admine gitmemelidir.
+2. Gelecek bir maçta kadroyu 7+7'ye tamamlayıp kaydedin: iki admin de "✅ Kadrolar tamamlandı!" almalı.
+3. Kadrodaki bir oyuncu (veya test için kendi oyuncu hesabınız) maç sayfasında **Bu maça gelemeyeceğim** desin: iki admin de **tek** bildirim almalı ("❌ … gelemeyeceğini bildirdi." ve "⚠️ 1 oyuncuya ihtiyaç var."). Bildirime dokununca maç sayfası açılmalı. Oyuncu **Tekrar katılabilirim** derse bildirim gelmemeli.
+4. Yedeği takıma alıp kaydedin: "✅ Kadrolar tamamlandı!" yeniden gelmeli. İki takım arasında oyuncu değiştirip kaydedin: bildirim gelmemeli. Bir oyuncuyu yedeğe alıp kaydedin: "⚠️ Kadroda eksiklik oluştu!" gelmeli.
+5. Bir adminin ikinci cihazı varsa (ör. iPad) orada da etkinleştirin; olay bildirimleri iki cihaza da gelmeli.
+6. Bir cihazda **Bildirimleri Kapat**: o cihaza artık bildirim gelmemeli, diğerlerine gelmeye devam etmeli.
+7. Hesabım → **Çıkış Yap**: o cihazın aboneliği silinir; aynı cihazda başka admin giriş yapıp etkinleştirirse cihaz o admine geçer.
+
+Supabase'de abonelikleri görmek için (yalnızca sayı, adres gösterilmez):
+
+```sql
+select a.username, count(s.id) as cihaz, max(s.last_success_at) as son_basarili
+from admins a left join push_subscriptions s on s.admin_id = a.id group by a.username order by 1;
+```
+
+### 16.8. Sorun giderme
+
+| Belirti | Neden / çözüm |
+| --- | --- |
+| "Bildirim servisi henüz yapılandırılmadı" | Üç VAPID değişkeninden biri eksik veya hatalı. 16.3'ü kontrol edip **Redeploy** yapın. |
+| "Ana ekrana eklemeniz gerekiyor" | iPhone/iPad'de Safari sekmesindesiniz. 16.5'teki adımlarla ana ekrandan açın. |
+| "Bu tarayıcı bildirimleri desteklemiyor" | iOS/iPadOS 16.4'ten eski veya push desteklemeyen tarayıcı. iOS'u güncelleyin; Android'de Chrome kullanın. |
+| "Bildirim izni reddedildi" | Telefon/tarayıcı ayarlarından site için bildirim iznini açın (16.5/16.6), sayfayı yenileyin. |
+| Test başarılı ama bildirim görünmüyor | Odak/Rahatsız Etmeyin, bildirim özeti, pil tasarrufu. iPhone'da Ayarlar → Bildirimler → Şehri Naz → "Bildirimlere İzin Ver" açık olmalı. |
+| "…aboneliği geçersiz olmuş" | Push servisi cihazı artık tanımıyor (izin kapatıldı, uygulama silindi, uzun süre kullanılmadı). **Bildirimleri Etkinleştir** ile yeniden ekleyin. |
+| Etkinleştirdikten sonra "kapalı" görünüyor | Bu cihaz başka bir admine geçmiş veya çıkış yapılmış olabilir. Yeniden etkinleştirin. |
+| Bildirim hiç gelmiyor | Vercel → Logs'ta "Bildirim gönderilemedi (alan-adı, kod)" satırlarına bakın. 403/400: VAPID anahtarları değişmiş olabilir (cihazda yeniden etkinleştirin). |
+
+Gizlilik: loglara yalnızca push servisinin alan adı ve durum kodu yazılır; cihaz adresi, anahtar, telefon numarası veya bildirim içeriği yazılmaz.
+
+### 16.9. Bildirimleri kapatma ve geri dönüş
+
+- **Geçici olarak kapatmak:** Vercel'de `VAPID_PRIVATE_KEY` değişkenini silip **Redeploy** yapın. Uygulama bildirimsiz, normal çalışır; abonelikler silinmez, değişken geri eklenince bildirimler devam eder.
+- **Kod geri dönüşü:** Vercel → Deployments → önceki deployment → **Instant Rollback**. Migration geri alınmaz; eski sürüm `push_subscriptions` tablosunu ve yeni fonksiyonları hiç kullanmaz, `save_roster`/`set_attendance` aynen çalışır. Yeni sürüme dönüldüğünde abonelikler yerindedir. Cihazlarda kalan servis çalışanı önbellek kullanmadığı için eski sürümü bozmaz.
+- **Tamamen kaldırmak (isteğe bağlı, yalnızca eski sürüme kalıcı dönülecekse):**
+
+  ```sql
+  drop table if exists push_subscriptions;
+  drop function if exists save_roster_event(bigint, bigint[], bigint[], bigint[], bigint[], boolean, bigint);
+  drop function if exists set_attendance_event(bigint, bigint, boolean);
+  drop function if exists roster_snapshot(bigint);
+  ```
+
+  Bu komutlar yalnızca bildirim aboneliklerini siler; oyuncu, maç, kadro ve sonuç verilerine dokunmaz. Yeni sürüm yayındayken çalıştırmayın.
+
+### 16.10. Güvenlik ve sınırlamalar
+
+- Abonelik işlemleri (etkinleştir, kapat, durum, test) yalnızca admin oturumuyla çalışır; abonelik her zaman **oturumdaki admine** yazılır, istemciden admin kimliği alınmaz. Cihaz adresi yalnızca bilinen push servislerinden (Apple, Google FCM, Mozilla, Microsoft) olabilir; sunucu başka adreslere istek atmaz (SSRF önlemi).
+- Pasif adminlere bildirim gönderilmez; silinen adminin abonelikleri de silinir. Çıkış yapınca o cihazın aboneliği silinir (imzalı, `HttpOnly` cihaz çerezi ile).
+- Bildirim içeriği yalnızca oyuncu adı ve takım sayılarıdır; telefon numarası, şifre veya anahtar içermez. İçerik push servisine şifreli (aes128gcm) gider.
+- Servis çalışanı yalnızca bildirimi gösterir ve dokununca siteyi açar. Hiçbir sayfa, veri veya API yanıtı önbelleğe alınmaz; yeni sürüm yayınlanınca eski kod çalışmaya devam etmez (`/sw.js` önbelleksiz sunulur).
+- Gönderim, işlemin yanıtı döndükten sonra Next.js `after()` ile yapılır (Vercel istek ömrünü bunun için uzatır). Bildirim gönderilemese bile işlem geri alınmaz ve kullanıcıya hata gösterilmez. Her istek en fazla 5 saniye bekler; geçici hata (429, 5xx, ağ) bir kez yeniden denenir; 404/410 dönen abonelik silinir.
+- **En iyi çaba (best-effort):** sunucu tarafı yeniden deneme kuyruğu yoktur. Push servisine ulaşılamazsa o bildirim kaybolabilir. Kapalı veya çevrimdışı telefona bildirim en fazla 6 saat bekletilir. Teslim ve gösterim tamamen Apple/Google servislerine ve telefon ayarlarına bağlıdır; site bildirimin görüldüğünü doğrulayamaz.
+- Aynı olay için tek bildirim: kararlar veritabanında işlemle aynı anda verilir; tekrar gönderim veya reddedilen işlem bildirim üretmez. Push servisi aynı olayın bekleyen kopyasını değiştirir (`Topic`), cihaz aynı etiketli bildirimi tek gösterir.
+- Gelecekte oyuncu bildirimleri eklenmek istenirse aynı tablo ve servis çalışanı genişletilebilir; bu PR'da yoktur.
