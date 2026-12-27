@@ -491,8 +491,8 @@ test('çıkış ve giriş akışı (kaynak kod): bilgi kaybolmadan, çıkış he
 });
 
 test('olay bildirimleri yalnızca kayıt başarılı olduktan sonra (must() hata fırlatır, bildirim satırına gelinmez)', () => {
-  // PR #9: kayıt, maç oluşturma, iptal, kadro, sonuç, katılım, kart oluşturma: her işlemde en fazla bir notifyAdmins.
-  assert.equal([...ACTIONS.matchAll(/notifyAdmins\(/g)].length, 7);
+  // PR #9: kayıt, maç oluşturma, iptal, kadro, sonuç, katılım, kart kaydı, kalibrasyon: her işlemde en fazla bir notifyAdmins.
+  assert.equal([...ACTIONS.matchAll(/notifyAdmins\(/g)].length, 8);
   const order = (name: string, rpc: string, call: string) => {
     const body = fn(name);
     assert.ok(body.indexOf(`rpc('${rpc}'`) > 0 && body.indexOf(`rpc('${rpc}'`) < body.indexOf(call), `${name}: ${rpc} → ${call}`);
@@ -506,7 +506,8 @@ test('olay bildirimleri yalnızca kayıt başarılı olduktan sonra (must() hata
   order('setAttendance', 'set_attendance_change', 'notifyAdmins(attendancePush(matchId, change))');
   order('savePlayerCard', 'save_player_card', 'notifyAdmins(cardCreatedPush(playerId, r))');
   assert.match(fn('setMatchStatus'), /if \(!r\.changed \|\| !r\.date\) throw/, 'tekrar istek değişiklik yapmaz ve bildirim üretmez');
-  assert.ok(!/notifyAdmins/.test(fn('calibratePlayer')), 'kalibrasyon bildirim üretmez');
+  // Kalibrasyon yalnızca kartı İLK kez tamamladığında (created, veritabanında bir kez) "kart oluşturuldu" üretir.
+  order('calibratePlayer', 'calibrate_player_card', 'notifyAdmins(cardCreatedPush(playerId, r))');
   const notify = read('lib/notify.ts');
   // Gönderim yanıttan sonra after() ile; yalnızca aktif adminler; hata yutulur; VAPID yoksa hiçbir şey yapılmaz.
   assert.match(notify, /if \(!d \|\| !cfg\) return;\s*after\(async \(\) => \{\s*try \{/);

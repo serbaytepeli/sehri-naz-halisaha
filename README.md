@@ -206,7 +206,7 @@ Geri dönüş: migration'ın geri alınması gerekmez; eski sürüm yeni tabloyu
 
 | Migration | Ekledikleri |
 | --- | --- |
-| `0006_player_cards.sql` | `player_cards` (oyuncu başına bir kart: lakap, forma no, ana/alternatif mevki, ayak, `version`, `completed_at`), `player_skills` (beceri başına oyuncunun değeri `self_value` + admin değeri `admin_value` + özel `admin_by`/`admin_at`), herkese açık görünüm `player_cards_public` (yalnızca etkin değerler), fonksiyonlar `card_skills`, `save_player_card`, `calibrate_player_card` |
+| `0006_player_cards.sql` | `player_cards` (oyuncu başına bir kart: lakap, forma no, ana/alternatif mevki, ayak, `version`, `completed_at`), `player_skills` (beceri başına oyuncunun değeri `self_value` + admin değeri `admin_value` + özel `admin_by`/`admin_at`), herkese açık görünüm `player_cards_public` (yalnızca etkin değerler), fonksiyonlar `card_skills`, `mark_card_completed`, `save_player_card`, `calibrate_player_card` ve düzenleme ekranları için tek ifadelik (tutarlı) okuma fonksiyonları `player_card_editor`, `player_card_calibration` |
 | `0007_notification_events.sql` | `admin_notification_prefs` (admin başına 7 kategori, satır yoksa hepsi açık), `match_roster_marks` (en az bir kez 7+7 olmuş maçlar, "yeniden tamamlandı" için; şu anda 7+7 olan maçlar işaretlenir), olay fonksiyonları `roster_state`, `mark_roster_complete`, `save_roster_change`, `set_attendance_change`, `create_match_change`, `set_match_status_change`, `set_result_change`, `register_player` |
 
 Tüm yeni tablolarda RLS açık ve politika yok; `anon`/`authenticated` hiçbir yeni tabloya, görünüme veya fonksiyona erişemez, yalnızca sunucu (`service_role`). Yabancı anahtarlar: kart → `players` (oyuncu silinirse kart da), beceri → kart, tercih → `admins`, işaret → `matches`. Kısıtlar: lakap 1–25 karakter, kırpılmış, `<`, `>` ve kontrol karakteri yok; forma 1–99 (benzersiz değil); mevki `GK/DEF/MID/FWD/ALL`; ayak `RIGHT/LEFT/BOTH`; alternatif ≠ ana mevki; beceri 1–10.
@@ -241,14 +241,17 @@ Adımlar:
 
    ```sql
    select
-     (select count(*) from pg_proc where proname in ('card_skills', 'save_player_card', 'calibrate_player_card')) as kart_fonksiyon,  -- 3
+     (select count(*) from pg_proc where proname in ('card_skills', 'mark_card_completed', 'save_player_card', 'calibrate_player_card',
+                                                    'player_card_editor', 'player_card_calibration')) as kart_fonksiyon,  -- 6
      (select count(*) from pg_proc where proname in ('roster_state', 'mark_roster_complete', 'save_roster_change', 'set_attendance_change',
                                                     'create_match_change', 'set_match_status_change', 'set_result_change', 'register_player')) as olay_fonksiyon, -- 8
      (select bool_and(relrowsecurity) from pg_class where relname in ('player_cards', 'player_skills', 'admin_notification_prefs', 'match_roster_marks')) as rls, -- true
      has_table_privilege('anon', 'player_cards', 'select') or has_table_privilege('authenticated', 'player_skills', 'select')
        or has_table_privilege('anon', 'player_cards_public', 'select') or has_table_privilege('anon', 'admin_notification_prefs', 'select') as dis_erisim, -- false
      has_function_privilege('anon', 'save_player_card(bigint, text, integer, text, text, text, jsonb, bigint)', 'execute')
-       or has_function_privilege('authenticated', 'register_player(text, text, text)', 'execute') as anon_fonksiyon, -- false
+       or has_function_privilege('authenticated', 'register_player(text, text, text)', 'execute')
+       or has_function_privilege('anon', 'player_card_editor(bigint)', 'execute')
+       or has_function_privilege('authenticated', 'player_card_calibration(bigint)', 'execute') as anon_fonksiyon, -- false
      (select count(*) from player_cards) as kart,                    -- 0
      (select count(*) from admin_notification_prefs) as tercih,      -- 0 (tüm adminler için tüm kategoriler açık)
      (select count(*) from match_roster_marks) as tam_kadro_isareti; -- şu anda 7+7 olan maç sayısı
@@ -703,11 +706,13 @@ Seviye (elmas/altın/gümüş/bronz), nadirlik, zayıf etiketi, beceri sıralama
 - Kalibre edilmiş beceriyi oyuncu değiştiremez: düzenleyicide bu beceri salt okunur, açıklamasız görünür (değer gösterilir, kaydırıcı yoktur). Doğrudan istekle veya mevki değiştirip geri dönerek de değiştirilemez (kural veritabanında: `save_player_card` admin değeri olan satıra yazmaz). Diğer beceriler serbestçe düzenlenir.
 - Admin değeri kaldırılınca oyuncunun kendi değeri geri gelir ve beceri tekrar düzenlenebilir.
 - **Eşzamanlı düzenleme:** kartın bir `version` sayısı vardır; oyuncu kaydı ve admin kalibrasyonu her seferinde bir artırır. Eski ekranla yapılan kayıt reddedilir ("…başka bir işlemle güncellendi. Sayfayı yenileyip tekrar dene."); hiçbir değişiklik sessizce ezilmez.
+- **Tutarlı okuma:** oyuncunun düzenleyicisi ve admin kalibrasyon ekranı kart bilgisini, sürümü, beceri değerlerini ve kilitli beceri listesini **tek bir SQL ifadesiyle** (tek veritabanı anlık görüntüsü) okur: `player_card_editor` ve `player_card_calibration`. Böylece eski değerler yeni bir sürüm numarasıyla birlikte ekrana gelemez ve eski değerlerle yapılan kayıt sürüm kontrolünü geçemez.
+- **İlk tamamlanma:** kart, kim tamamlarsa tamamlasın (oyuncunun ilk kaydı, sonraki bir güncellemesi veya son eksik etkin değeri sağlayan admin kalibrasyonu) **ilk kez** tamamlandığında `completed_at` yazılır ve bir kez "kart oluşturuldu" bildirimi gider. Karar kart satırı kilitliyken tek bir `UPDATE … where completed_at is null` ile verilir (`mark_card_completed`); `completed_at` hiç silinmediği için kart sonradan eksik kalıp yeniden tamamlansa da ikinci bildirim gitmez.
 
 ### 17.5. Görünürlük
 
 - Kart sayfasında **herkes** (oyuncunun kendisi dahil) aynı etkin değerleri ve aynı genel ortalamayı görür.
-- Oyuncunun asıl değeri, kalibrasyon yapıldığı, kimin yaptığı, önce/sonra veya geçmiş **hiçbir herkese açık sayfada, API yanıtında, HTML'de veya istemci verisinde yer almaz**. Herkese açık sayfalar yalnızca `player_cards_public` görünümünü okur (bu görünümde yalnızca etkin değerler vardır). Oyuncunun kendi düzenleyicisine yalnızca etkin değerler ve değiştirilemeyen becerilerin listesi gönderilir.
+- Oyuncunun asıl değeri, kalibrasyon yapıldığı, kimin yaptığı, önce/sonra veya geçmiş **hiçbir herkese açık sayfada, API yanıtında, HTML'de veya istemci verisinde yer almaz**. Herkese açık sayfalar yalnızca `player_cards_public` görünümünü okur (bu görünümde yalnızca etkin değerler vardır). Oyuncunun kendi düzenleyicisine yalnızca etkin değerler ve değiştirilemeyen becerilerin listesi gönderilir (`player_card_editor` asıl değeri, admin değerini, admin kimliğini ve zamanını döndürmez). Ham kalibrasyon verisi yalnızca `player_card_calibration` ile ve yalnızca admin sayfasında okunur.
 - Kalibrasyon bilgisi yalnızca admin kalibrasyon sayfasında gösterilir; sayfa her istekte admin oturumunu doğrular.
 
 ### 17.6. İstatistikler
@@ -737,6 +742,7 @@ Kart sayfasında: Oynadığı Maç, Galibiyet, Beraberlik, Mağlubiyet, Galibiye
 3. **Oyuncular** menüsünde arama (ad ve lakap), mevki filtresi, kaleci simgesi; karta tıklayınca kart sayfası.
 4. Admin: Yönetim → Oyuncu Kartları → **Kalibre Et** → bir beceriye değer verip kaydedin. Kart sayfasında oyuncu, başka oyuncu ve admin aynı (yeni) ortalamayı görmeli; oyuncunun düzenleyicisinde o beceri salt okunur olmalı.
 5. **Kaldır** ve **Tüm Kalibrasyonları Sıfırla**: oyuncunun değeri geri gelmeli.
+5a. Bir test oyuncusu kartını bir beceriyi boş bırakarak kaydetsin (ortalama yok, bildirim yok). Admin o beceriye kalibrasyonla değer verip kaydetsin: kart tamamlanır ve adminler (kart kategorisi açıksa) **bir kez** "⚽ … oyuncu kartını oluşturdu." alır. Başka bir kalibrasyon veya oyuncu kaydı tekrar bildirim üretmemeli.
 6. Maç sayfasında mevki simgeleri ve forma numaraları; WhatsApp kadro mesajında kalecinin yanında 🧤.
 7. Liderlik tablosundan bir oyuncuya tıklayın: istatistikler liderlik tablosuyla aynı olmalı.
 8. 320 px genişlikte (ör. küçük telefon) yatay kaydırma olmamalı; menüde 5 öğe görünmeli.
@@ -765,6 +771,9 @@ Kart sayfasında: Oynadığı Maç, Galibiyet, Beraberlik, Mağlubiyet, Galibiye
   drop function if exists save_player_card(bigint, text, int, text, text, text, jsonb, bigint);
   drop function if exists calibrate_player_card(bigint, bigint, jsonb, boolean, bigint);
   drop function if exists card_skills(text);
+  drop function if exists mark_card_completed(bigint);
+  drop function if exists player_card_editor(bigint);
+  drop function if exists player_card_calibration(bigint);
   drop function if exists save_roster_change(bigint, bigint[], bigint[], bigint[], bigint[], boolean, bigint);
   drop function if exists set_attendance_change(bigint, bigint, boolean);
   drop function if exists create_match_change(timestamptz, bigint, bigint, bigint[]);
@@ -779,7 +788,6 @@ Kart sayfasında: Oynadığı Maç, Galibiyet, Beraberlik, Mağlubiyet, Galibiye
 
 - Puanlar oyuncunun kendi değerlendirmesidir; kalibrasyon adminlerin takdiridir. Takım dengeleme bu PR'da yoktur.
 - Rehber yalnızca aktif oyuncuları listeler; pasif oyuncunun kartı bağlantıyla (ör. liderlik tablosu) açılabilir.
-- Kart ilk kez admin kalibrasyonuyla tamamlanırsa "kart oluşturuldu" bildirimi gönderilmez; oyuncunun bir sonraki tam kaydında gönderilir (bildirim yalnızca oyuncunun kendi kaydından üretilir, bir kez).
 - Arama küçük gruplar için sunucuda bellekte yapılır (ölçek sorunu yok; yüzlerce oyuncu için tasarlanmadı).
 
 ## 18. Genişletilmiş admin bildirimleri
@@ -808,9 +816,9 @@ Sayılar kayıtlı veriden hesaplanır; yedekler ve gelemeyecekler takım kapasi
 | Maç iptal | Maç oluşturma ve iptal | Planlanmış maç iptal edildi (tekrar planlama bildirim üretmez) | 🚫 Maç iptal edildi.<br>📅 30 Aralık Çarşamba, 22.00 | Maç |
 | Sonuç açıklandı | Maç sonuçları | İlk sonuç girişi | 🏆 Maç sonucu açıklandı!<br>Kazanan: Mavi Takım (beraberlikte "Maç berabere bitti.") | Maç |
 | Sonuç güncellendi | Maç sonuçları | Sonuç gerçekten değişti | 📝 Maç sonucu güncellendi.<br>Yeni sonuç: Turuncu Takım kazandı. | Maç |
-| Kart oluşturuldu | Oyuncu kartı oluşturma | Kartın ilk tam kaydı (bir kez) | ⚽ Serbay Tepeli oyuncu kartını oluşturdu.<br>Mevki: Orta Saha<br>Forma No: 10 (yoksa yazılmaz) | Oyuncu kartı |
+| Kart oluşturuldu | Oyuncu kartı oluşturma | Kart ilk kez tamamlandı (bir kez): oyuncunun ilk veya sonraki kaydıyla ya da son eksik değeri sağlayan admin kalibrasyonuyla | ⚽ Serbay Tepeli oyuncu kartını oluşturdu.<br>Mevki: Orta Saha<br>Forma No: 10 (yoksa yazılmaz) | Oyuncu kartı |
 
-Bildirim **üretmeyen** durumlar: başarısız/reddedilen işlem, aynı işlemin tekrarı (ör. tekrar "gelemeyeceğim", aynı sonucun tekrar kaydı, aynı kadronun tekrar kaydı), sayıları değiştirmeyen takım değişimi, eksik kadroda oyuncu eklenmesi veya eksikliğin azalması, iptal/tamamlanmış/başlamış maçta kadro ve katılım değişiklikleri, tekrar planlama, tarih değişikliği, oyuncunun aktif/pasif yapılması, kart güncellemeleri (lakap, numara, beceriler), kalibrasyon, taslak (eksik) kart kaydı. Skor tutulmadığı için skor yazılmaz. Ayrı bir katılım isteği akışı yoktur.
+Bildirim **üretmeyen** durumlar: başarısız/reddedilen işlem, aynı işlemin tekrarı (ör. tekrar "gelemeyeceğim", aynı sonucun tekrar kaydı, aynı kadronun tekrar kaydı), sayıları değiştirmeyen takım değişimi, eksik kadroda oyuncu eklenmesi veya eksikliğin azalması, iptal/tamamlanmış/başlamış maçta kadro ve katılım değişiklikleri, tekrar planlama, tarih değişikliği, oyuncunun aktif/pasif yapılması, kart güncellemeleri (lakap, numara, beceriler), kartı ilk kez tamamlamayan kalibrasyonlar, taslak (eksik) kart kaydı, kartın eksik kalıp yeniden tamamlanması. Skor tutulmadığı için skor yazılmaz. Ayrı bir katılım isteği akışı yoktur.
 
 ### 18.2. Tercihler (admin başına)
 
@@ -821,7 +829,7 @@ Yönetim panelinde **Bildirim Tercihleri** kartında 7 anahtar vardır: Yeni oyu
 
 ### 18.3. Tekilleştirme (her işlem → her admine en fazla bir bildirim)
 
-- Her iş işlemi, mevcut iş fonksiyonunu **aynı veritabanı işleminde ve aynı maç kilidiyle** çağıran bir olay fonksiyonundan geçer (`save_roster_change`, `set_attendance_change`, `create_match_change`, `set_match_status_change`, `set_result_change`, `register_player`, `save_player_card`). Bu fonksiyonlar işlemden hemen önceki ve sonraki **kayıtlı** durumu döndürür; bildirim yalnızca bu gerçek farktan üretilir. Tekrar istek, değişmeyen kayıt, eşzamanlı ikinci istek (sürüm kontrolü veya durum geçişi `where status = from` ile reddedilir) veya geri alınan işlem fark üretmez, dolayısıyla bildirim de üretmez. "Kart oluşturuldu" `completed_at` ile, "yeniden tamamlandı" `match_roster_marks` ile kalıcı olarak bir kez belirlenir.
+- Her iş işlemi, mevcut iş fonksiyonunu **aynı veritabanı işleminde ve aynı maç kilidiyle** çağıran bir olay fonksiyonundan geçer (`save_roster_change`, `set_attendance_change`, `create_match_change`, `set_match_status_change`, `set_result_change`, `register_player`, `save_player_card`, `calibrate_player_card`). Bu fonksiyonlar işlemden hemen önceki ve sonraki **kayıtlı** durumu döndürür; bildirim yalnızca bu gerçek farktan üretilir. Tekrar istek, değişmeyen kayıt, eşzamanlı ikinci istek (sürüm kontrolü veya durum geçişi `where status = from` ile reddedilir) veya geri alınan işlem fark üretmez, dolayısıyla bildirim de üretmez. "Kart oluşturuldu" `completed_at` ile, "yeniden tamamlandı" `match_roster_marks` ile kalıcı olarak bir kez belirlenir.
 - Bir işlemin tüm olayları tek bir taslakta birleşir (`lib/push.ts`: `Draft` → kategori etiketli parçalar). Her admin için yalnızca açık kategorilerin parçaları birleştirilir (`compose`) ve **tek** metin o adminin tüm cihazlarına gönderilir (`planDelivery`). Hiçbir kategorisi açık değilse o admine gönderim yapılmaz. Örnekler: "gelemeyeceğim" + eksiklik → tek bildirim; "tekrar gelebilirim" + yedeğe katılım → tek bildirim; çoklu kadro kaydı → tek özet; kopyalanarak oluşturulan 7+7 maç → "Yeni maç" + "Kadrolar tamamlandı" tek bildirim.
 - Etiket (`tag`) ve push `Topic` aynı olay için aynıdır (ör. `mac-12-v5`: maç + kadro sürümü); cihaz aynı olayın kopyasını tek gösterir. Etiketler yalnızca ek önlemdir; asıl tekilleştirme veritabanındadır.
 

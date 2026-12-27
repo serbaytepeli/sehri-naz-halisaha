@@ -22,8 +22,9 @@ const save = (db: Db, p: number, o: { nickname?: string | null; jersey?: number 
       o.version ?? 0,
     ])
     .then((x) => x.r);
+type Calibrated = { changed: number; version: number; created: boolean; name: string; primary: string; jersey: number | null };
 const calibrate = (db: Db, p: number, admin: number, overrides: object, version: number, reset = false) =>
-  db.one<{ r: { changed: number; version: number } }>('select calibrate_player_card($1, $2, $3::jsonb, $4, $5) as r', [p, admin, JSON.stringify(overrides), reset, version]).then((x) => x.r);
+  db.one<{ r: Calibrated }>('select calibrate_player_card($1, $2, $3::jsonb, $4, $5) as r', [p, admin, JSON.stringify(overrides), reset, version]).then((x) => x.r);
 const card = (db: Db, p: number) => db.one<PublicCard>('select * from player_cards_public where player_id = $1', [p]);
 const skills = (db: Db, p: number) =>
   db.rows<{ skill: string; self_value: number | null; admin_value: number | null; admin_by: number | null; admin_at: string | null }>(
@@ -83,6 +84,9 @@ test('RLS ve yetkiler: anon/authenticated kart tablolarına, görünüme ve fonk
       `insert into admin_notification_prefs (admin_id) values (${a})`,
       `select save_player_card(${p}, null, null, 'MID', null, 'RIGHT', '{}'::jsonb, 1)`,
       `select calibrate_player_card(${p}, ${a}, '{}'::jsonb, true, 1)`,
+      `select player_card_editor(${p})`,
+      `select player_card_calibration(${p})`,
+      `select mark_card_completed(${p})`,
       'select register_player($$A$$, $$B$$, $$5350001111$$)',
       'select set_result_change(1, $$BLUE$$)',
       'select set_match_status_change(1, $$SCHEDULED$$, $$CANCELLED$$)',
@@ -168,7 +172,7 @@ test('kalibrasyon: admin değeri etkin değer olur; oyuncu değeri korunur; oyun
   const a = await db.admin('admin');
   await save(db, p);
   const r = await calibrate(db, p, a, { shooting: 5, passing: 9 }, 1);
-  assert.deepEqual(r, { changed: 2, version: 2 });
+  assert.deepEqual(r, { changed: 2, version: 2, created: false, name: 'Oyuncu No0', primary: 'MID', jersey: null }); // kart zaten tamam
   const s = await skills(db, p);
   const shooting = s.find((x) => x.skill === 'shooting')!;
   assert.deepEqual([shooting.self_value, shooting.admin_value, Number(shooting.admin_by)], [8, 5, a]);
@@ -274,4 +278,170 @@ test('istatistik kuralları: player_stats (liderlik tablosu) yalnızca tamamlanm
     [ids[14]],
   );
   assert.deepEqual(form, []);
+});
+
+type Editor = { nickname: string | null; jersey_number: number | null; primary_position: string; secondary_position: string | null; preferred_foot: string; version: number; values: Record<string, number>; locked: string[] };
+type CalRead = { id: number; first_name: string; last_name: string; card: PublicCard; version: number; skills: { skill: string; self: number | null; admin: number | null; admin_at: string | null }[] };
+const editor = (db: Db, p: number) => db.one<{ r: Editor | null }>('select player_card_editor($1) as r', [p]).then((x) => x.r);
+const calRead = (db: Db, p: number) => db.one<{ r: CalRead | null }>('select player_card_calibration($1) as r', [p]).then((x) => x.r);
+const version = (db: Db, p: number) => db.one<{ v: number }>('select version as v from player_cards where player_id = $1', [p]).then((x) => Number(x.v));
+const completedAt = (db: Db, p: number) => db.one<{ c: string | null }>('select completed_at::text as c from player_cards where player_id = $1', [p]).then((x) => x.c);
+
+test('ilk tamamlanma kalibrasyonla: son eksik etkin değeri admin sağlarsa created = true (bir kez), completed_at yazılır', async () => {
+  const db = await setup();
+  const [p] = await db.players(1);
+  const a = await db.admin('admin');
+  const b = await db.admin('admin2');
+  // Oyuncu tekniği boş bırakır (taslak): tamamlanmamış, bildirim yok.
+  assert.equal((await save(db, p, { jersey: 8, skills: { ...eights, technique: null } })).created, false);
+  assert.equal(await completedAt(db, p), null);
+  // Admin başka bir beceriyi kalibre eder: kart hâlâ eksik → created yok.
+  assert.equal((await calibrate(db, p, a, { speed: 6 }, 1)).created, false);
+  assert.equal(await completedAt(db, p), null);
+  // Admin son eksik beceriyi sağlar → kart İLK kez tamamlanır.
+  const r = await calibrate(db, p, a, { technique: 7 }, 2);
+  assert.deepEqual(r, { changed: 1, version: 3, created: true, name: 'Oyuncu No0', primary: 'MID', jersey: 8 });
+  // Dönüşte kalibrasyon ayrıntısı yok (bildirim yalnızca ad, mevki, forma numarası içerir).
+  assert.deepEqual(Object.keys(r).sort(), ['changed', 'created', 'jersey', 'name', 'primary', 'version']);
+  const at = await completedAt(db, p);
+  assert.ok(at);
+  assert.equal((await card(db, p)).completed, true);
+  // Sonraki kalibrasyonlar ve oyuncu güncellemeleri tekrar "oluşturuldu" üretmez; completed_at değişmez.
+  assert.equal((await calibrate(db, p, b, { speed: 9 }, 3)).created, false);
+  assert.equal((await save(db, p, { nickname: 'Usta', skills: { ...eights }, version: 4 })).created, false);
+  assert.equal((await calibrate(db, p, a, {}, 5, true)).created, false, 'sıfırlama');
+  assert.equal(await completedAt(db, p), at);
+});
+
+test('ilk tamamlanma: oyuncunun ilk kaydı veya sonraki güncellemesi; eksik kalıp yeniden tamamlanınca (oyuncu veya admin) tekrar yok', async () => {
+  const db = await setup();
+  const [p1, p2] = await db.players(2);
+  const a = await db.admin('admin');
+  // Oyuncunun ilk kaydı tamam → created.
+  assert.equal((await save(db, p1)).created, true);
+  // Sonraki güncellemeyle tamamlanma.
+  assert.equal((await save(db, p2, { skills: { ...eights, passing: null } })).created, false);
+  assert.equal((await save(db, p2, { version: 1 })).created, true);
+  // p1: kaleciye geçer (kaleci becerileri yok → eksik), admin kaleci becerilerini sağlayıp yeniden tamamlar → created yok.
+  const at = await completedAt(db, p1);
+  await save(db, p1, { primary: 'GK', skills: {}, version: 1 });
+  assert.equal((await card(db, p1)).completed, false);
+  const r = await calibrate(db, p1, a, gk7, 2);
+  assert.equal((await card(db, p1)).completed, true);
+  assert.equal(r.created, false, 'yeniden tamamlanma bildirim üretmez');
+  // Admin bir değeri kaldırıp kartı eksik bırakır, oyuncu doldurup yeniden tamamlar → created yok.
+  await calibrate(db, p1, a, { reflexes: null }, 3);
+  assert.equal((await card(db, p1)).completed, false);
+  assert.equal((await save(db, p1, { primary: 'GK', skills: { reflexes: 9 }, version: 4 })).created, false);
+  assert.equal((await card(db, p1)).completed, true);
+  assert.equal(await completedAt(db, p1), at);
+  // Başarısız (eski sürümlü) işlem completed_at'e dokunmaz.
+  const [p3] = await db.players(1);
+  await save(db, p3, { skills: { ...eights, speed: null } });
+  await assert.rejects(calibrate(db, p3, a, { speed: 5 }, 0), /başka bir işlemle güncellendi/);
+  assert.equal(await completedAt(db, p3), null);
+  // mark_card_completed tekrar çağrılsa da ikinci kez true dönmez.
+  assert.equal((await calibrate(db, p3, a, { speed: 5 }, 1)).created, true);
+  assert.equal((await db.one<{ r: boolean }>('select mark_card_completed($1) as r', [p3])).r, false);
+});
+
+test('tutarlı okuma: düzenleyici ve kalibrasyon ekranı sürüm ile değerleri aynı kayıttan alır; gizli veri yalnızca admin okumasında', async () => {
+  const db = await setup();
+  const [p, q] = await db.players(2);
+  const a = await db.admin('admin');
+  assert.equal(await editor(db, p), null, 'kart yoksa null (uygulama sürüm 0 kullanır)');
+  assert.equal(await calRead(db, p), null);
+  await save(db, p, { nickname: 'Maestro', jersey: 8, skills: { ...eights, speed: 3 } }); // v1
+  await calibrate(db, p, a, { speed: 9, shooting: 2 }, 1); // v2
+  const e = (await editor(db, p))!;
+  assert.deepEqual(e, {
+    nickname: 'Maestro', jersey_number: 8, primary_position: 'MID', secondary_position: null, preferred_foot: 'RIGHT', version: 2,
+    values: { ...eights, speed: 9, shooting: 2 }, locked: ['shooting', 'speed'],
+  });
+  // Oyuncunun düzenleyicisinde asıl değer (3, 8), admin değeri ayrımı, admin kimliği veya zamanı yok.
+  assert.deepEqual(Object.keys(e).sort(), ['jersey_number', 'locked', 'nickname', 'preferred_foot', 'primary_position', 'secondary_position', 'values', 'version']);
+  assert.ok(!/self|admin|"3"|:3[,}]/.test(JSON.stringify(e)), JSON.stringify(e));
+  // Admin okuması: aynı sürüm, ham değerler ve herkese açık kartla aynı etkin değerler.
+  const c = (await calRead(db, p))!;
+  assert.equal(c.version, 2);
+  assert.deepEqual([c.id, c.first_name, c.last_name], [p, 'Oyuncu', 'No0']);
+  assert.deepEqual(c.card, await card(db, p));
+  const speed = c.skills.find((s) => s.skill === 'speed')!;
+  assert.deepEqual([speed.self, speed.admin, !!speed.admin_at], [3, 9, true]);
+  assert.ok(!('admin_by' in speed), 'admin kimliği ekrana gönderilmez');
+  assert.ok(!/phone|telefon/i.test(JSON.stringify(c)));
+  // Başka oyuncunun kartı karışmaz.
+  assert.equal(await editor(db, q), null);
+});
+
+test('eşzamanlı oyuncu + admin güncellemeleri: her okuma kendi içinde tutarlı; eski okumayla yapılan kayıt reddedilir, hiçbir değer ezilmez', async () => {
+  const db = await setup();
+  const [p] = await db.players(1);
+  const a = await db.admin('admin');
+  const b = await db.admin('admin2');
+  await save(db, p); // v1, hepsi 8
+  // Her adımdan sonra düzenleyici okuması tablolardaki gerçek durumla birebir aynı (sürüm + etkin değerler + kilitler).
+  const consistent = async () => {
+    const e = (await editor(db, p))!;
+    const truth = await db.one<{ v: number; vals: Record<string, number>; locked: string[] | null }>(
+      `select c.version as v,
+        (select jsonb_object_agg(skill, coalesce(admin_value, self_value)) from player_skills where player_id = c.player_id and coalesce(admin_value, self_value) is not null) as vals,
+        (select array_agg(skill order by skill) from player_skills where player_id = c.player_id and admin_value is not null) as locked
+       from player_cards c where c.player_id = $1`,
+      [p],
+    );
+    assert.deepEqual([e.version, e.values, e.locked], [Number(truth.v), truth.vals, truth.locked ?? []]);
+    const c = (await calRead(db, p))!;
+    assert.equal(c.version, e.version);
+    assert.deepEqual(c.card.skills, e.values);
+    return e;
+  };
+  // Senaryo: oyuncu düzenleyiciyi açar (okuma A), admin 1 ve admin 2 de kalibrasyon ekranını açar.
+  const playerView = await consistent();
+  const admin1View = (await calRead(db, p))!;
+  const admin2View = (await calRead(db, p))!;
+  // Admin 1 hızı 4'e çeker.
+  await calibrate(db, p, a, { speed: 4 }, admin1View.version);
+  const afterAdmin = await consistent();
+  assert.deepEqual([afterAdmin.version, afterAdmin.values.speed, afterAdmin.locked], [2, 4, ['speed']]);
+  // Oyuncunun eski ekranı (sürüm 1, hız 8) reddedilir: eski değerler yeni sürümle eşleşemez.
+  await assert.rejects(save(db, p, { skills: { ...playerView.values, technique: 3 }, version: playerView.version }), /başka bir işlemle güncellendi/);
+  // Admin 2'nin eski ekranı da reddedilir.
+  await assert.rejects(calibrate(db, p, b, { speed: 9 }, admin2View.version), /başka bir işlemle güncellendi/);
+  assert.equal((await consistent()).values.speed, 4, 'admin 1 değeri korunur');
+  // Oyuncu sayfayı yeniler (yeni okuma) ve kaydeder: kilitli hız değeri gönderilse de korunur.
+  const fresh = await consistent();
+  await save(db, p, { skills: { ...fresh.values, speed: 10, technique: 3 }, version: fresh.version });
+  const afterPlayer = await consistent();
+  assert.deepEqual([afterPlayer.version, afterPlayer.values.speed, afterPlayer.values.technique], [3, 4, 3]);
+  // Admin 1'in ekranı (sürüm 2) artık eski: oyuncunun teknik değerini ezemez.
+  const stale = (await calRead(db, p))!.version - 1;
+  await assert.rejects(calibrate(db, p, a, { technique: 9 }, stale), /başka bir işlemle güncellendi/);
+  assert.equal((await consistent()).values.technique, 3);
+  // Okuma işlevleri tek SQL ifadesi (language sql, stable): tek anlık görüntü.
+  for (const f of ['player_card_editor', 'player_card_calibration']) {
+    const r = await db.one<{ lang: string; vol: string }>(`select l.lanname as lang, p.provolatile as vol from pg_proc p join pg_language l on l.oid = p.prolang where p.proname = $1`, [f]);
+    assert.deepEqual([r.lang, r.vol], ['sql', 's'], f);
+  }
+  assert.equal(await version(db, p), 3);
+});
+
+test('uygulama düzenleme ekranlarını tek RPC ile okur (ayrı paralel sorgu yok); ham kalibrasyon verisi yalnızca admin sayfasında', async () => {
+  const { readFileSync } = await import('node:fs');
+  const read = (f: string) => readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
+  const q = read('lib/queries.ts');
+  const body = (name: string) => q.slice(q.indexOf(`export async function ${name}`), q.indexOf('\n}\n', q.indexOf(`export async function ${name}`)));
+  for (const [name, rpc] of [['getOwnCard', 'player_card_editor'], ['getCalibration', 'player_card_calibration']]) {
+    const b = body(name);
+    assert.equal([...b.matchAll(/db\(\)/g)].length, 1, `${name}: tek veritabanı çağrısı`);
+    assert.match(b, new RegExp(`rpc\\('${rpc}'`));
+    assert.ok(!/Promise\.all|from\('player_skills'\)|from\('player_cards'\)/.test(b), name);
+  }
+  // player_skills (ham değerler) uygulamada doğrudan okunmaz; getCalibration yalnızca admin kalibrasyon sayfasında.
+  assert.ok(!/from\('player_skills'\)/.test(q));
+  const users = ['app/admin/oyuncular/[id]/page.tsx'];
+  for (const f of ['app/oyuncular/page.tsx', 'app/oyuncular/[id]/page.tsx', 'app/hesap/page.tsx', 'app/mac/[id]/page.tsx', 'app/liderlik/page.tsx']) {
+    assert.ok(!read(f).includes('getCalibration'), f);
+  }
+  assert.match(read(users[0]), /getCalibration/);
 });

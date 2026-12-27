@@ -265,9 +265,10 @@ test('kalibrasyon bilgisi sızmaz: herkese açık sayfalar yalnızca player_card
   }
   // Oyuncunun kendi düzenleyicisi: yalnızca etkin değer ve kilitli beceri listesi (asıl değer, admin değeri, kim/ne zaman yok).
   const own = fn(QUERIES, 'getOwnCard');
-  assert.match(own, /values\[s\.skill\] = effective\(s\.self_value, s\.admin_value\);/);
-  assert.ok(!/admin_by|admin_at/.test(own));
-  assert.match(own, /return \{\s*nickname[^}]*values,\s*locked,\s*\};/);
+  // Tek RPC (tek anlık görüntü); dönen nesne yalnızca etkin değerler ve kilit listesi (veritabanı testinde doğrulanır).
+  assert.match(own, /rpc\('player_card_editor'/);
+  assert.ok(!/self_value|admin_value|admin_by|admin_at/.test(own));
+  assert.match(own, /return \{\s*nickname[^}]*values: c\?\.values \?\? \{\},\s*locked: c\?\.locked \?\? \[\],\s*\};/);
   // Kalibrasyon verisi yalnızca admin sayfasında okunur.
   const users = readdirSync(new URL('../app', import.meta.url), { recursive: true })
     .map(String)

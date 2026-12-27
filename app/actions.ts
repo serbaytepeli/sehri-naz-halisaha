@@ -340,6 +340,7 @@ export async function savePlayerCard(_: State, fd: FormData): Promise<State> {
 /**
  * Admin kalibrasyonu: tek tek beceri değeri verme/kaldırma (o_<beceri>: '' = kaldır) veya tümünü sıfırlama (reset=1).
  * Admin kimliği oturumdan. Oyuncunun asıl puanı değişmez. Sürüm eşleşmezse (ör. oyuncu arada kaydetti) reddedilir.
+ * Kalibrasyon kartı ilk kez tamamlarsa "kart oluşturuldu" bildirimi gider (oyuncunun kaydındaki gibi, bir kez).
  */
 export async function calibratePlayer(_: State, fd: FormData) {
   const reset = fd.get('reset') === '1';
@@ -350,9 +351,11 @@ export async function calibratePlayer(_: State, fd: FormData) {
     const overrides = reset ? {} : parseOverrides((k) => fd.get(k), ALL_SKILLS);
     if (typeof overrides === 'string') throw new UserError(overrides);
     await rateLimit(`calibrate:${adminId}`, 60, 600);
-    must(
+    const r = must<{ created: boolean; name: string; primary: Position; jersey: number | null }>(
       await db().rpc('calibrate_player_card', { p_player: playerId, p_admin: adminId, p_overrides: overrides, p_reset: reset, p_version: version }),
     );
+    // Kalibrasyon kartın son eksik değerini sağlayıp kartı İLK kez tamamladıysa (yalnızca bir kez). Kalibrasyon ayrıntısı yok.
+    notifyAdmins(cardCreatedPush(playerId, r));
   });
 }
 

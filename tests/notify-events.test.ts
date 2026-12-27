@@ -302,3 +302,16 @@ test('kadro/katılım olayları yalnızca planlanmış ve başlamamış maçta (
   await db.pg.query('delete from admins where id = $1', [a]);
   assert.equal(Number((await db.one<{ c: number }>('select count(*) as c from admin_notification_prefs')).c), 0);
 });
+
+test('PLAYER_CARD_CREATED kalibrasyonla: calibrate_player_card dönüşüyle aynı bildirim; kalibrasyon ayrıntısı yok; tercihlere uyar', () => {
+  // calibrate_player_card dönüşü (ek alanlar: changed, version) bildirime girmez.
+  const r = { changed: 1, version: 3, created: true, name: 'Ali Veli', primary: 'DEF' as const, jersey: 4 };
+  const d = cardCreatedPush(9, r);
+  assert.equal(body(d), '⚽ Ali Veli oyuncu kartını oluşturdu.\nMevki: Defans\nForma No: 4');
+  assert.ok(!/kalibr|admin|değer|puan|\b[1-9]\/10\b/i.test(JSON.stringify(d)), JSON.stringify(d));
+  const plan = planDelivery(d, [row(1, 11, DEFAULT_PREFS), row(1, 12, DEFAULT_PREFS), row(2, 21, only('results'))]);
+  assert.equal(plan.length, 1, 'kart kategorisi kapalı admin almaz');
+  assert.deepEqual(plan[0].subs.map((s) => s.id), [11, 12], 'tek metin, adminin tüm cihazlarına');
+  // Sonraki kalibrasyonlar (created = false) bildirim üretmez.
+  assert.equal(cardCreatedPush(9, { ...r, created: false }), null);
+});

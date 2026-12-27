@@ -1,5 +1,5 @@
 import { db, must } from '@/lib/db';
-import { byName, effective, recentForm, type FormLetter, type Foot, type Position, type PublicCard, type Skill, type SkillValues } from '@/lib/cards';
+import { byName, recentForm, type FormLetter, type Foot, type Position, type PublicCard, type Skill, type SkillValues } from '@/lib/cards';
 import { prefsFrom, type Prefs } from '@/lib/push';
 import { splitMatches, type Result, type RosterRow, type Status, type Team } from '@/lib/utils';
 
@@ -112,17 +112,9 @@ export type OwnCard = {
 };
 
 export async function getOwnCard(playerId: number): Promise<OwnCard> {
-  const [card, skills] = await Promise.all([
-    db().from('player_cards').select('nickname, jersey_number, primary_position, secondary_position, preferred_foot, version').eq('player_id', playerId).maybeSingle(),
-    db().from('player_skills').select('skill, self_value, admin_value').eq('player_id', playerId),
-  ]);
-  const c = must(card) as Omit<OwnCard, 'values' | 'locked'> | null;
-  const values: SkillValues = {};
-  const locked: Skill[] = [];
-  for (const s of must(skills) as { skill: Skill; self_value: number | null; admin_value: number | null }[]) {
-    values[s.skill] = effective(s.self_value, s.admin_value);
-    if (s.admin_value !== null) locked.push(s.skill);
-  }
+  // Tek SQL ifadesi (tek anlık görüntü): sürüm ile değerler her zaman aynı kayıttan gelir (0006 player_card_editor).
+  // Yalnızca etkin değerler ve kilitli becerilerin listesi döner; oyuncunun kalibrasyon altındaki asıl değeri gelmez.
+  const c = must(await db().rpc('player_card_editor', { p_player: playerId })) as OwnCard | null;
   return {
     nickname: c?.nickname ?? null,
     jersey_number: c?.jersey_number ?? null,
@@ -130,8 +122,8 @@ export async function getOwnCard(playerId: number): Promise<OwnCard> {
     secondary_position: c?.secondary_position ?? null,
     preferred_foot: c?.preferred_foot ?? null,
     version: c?.version ?? 0,
-    values,
-    locked,
+    values: c?.values ?? {},
+    locked: c?.locked ?? [],
   };
 }
 
@@ -141,18 +133,8 @@ export type Calibration = PlayerName & { card: PublicCard; version: number; skil
 
 export async function getCalibration(id: number): Promise<Calibration | null> {
   if (!Number.isSafeInteger(id) || id <= 0) return null;
-  const [player, card, raw, skills] = await Promise.all([
-    db().from('players').select('id, first_name, last_name').eq('id', id).maybeSingle(),
-    db().from('player_cards_public').select(PUBLIC_CARD).eq('player_id', id).maybeSingle(),
-    db().from('player_cards').select('version').eq('player_id', id).maybeSingle(),
-    db().from('player_skills').select('skill, self_value, admin_value, admin_at').eq('player_id', id),
-  ]);
-  const p = must(player) as PlayerName | null;
-  const c = must(card) as PublicCard | null;
-  const v = must(raw) as { version: number } | null;
-  if (!p || !c || !v) return null;
-  const rows = must(skills) as { skill: Skill; self_value: number | null; admin_value: number | null; admin_at: string | null }[];
-  return { ...p, card: c, version: v.version, skills: rows.map((r) => ({ skill: r.skill, self: r.self_value, admin: r.admin_value, admin_at: r.admin_at })) };
+  // Tek SQL ifadesi (tek anlık görüntü): oyuncu, herkese açık kart, sürüm ve ham değerler aynı kayıttan (0006 player_card_calibration).
+  return must(await db().rpc('player_card_calibration', { p_player: id })) as Calibration | null;
 }
 
 /** Oturumdaki adminin bildirim tercihleri (satır yoksa tümü açık). */

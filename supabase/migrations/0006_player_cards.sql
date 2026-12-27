@@ -1,5 +1,5 @@
 -- 0006: Oyuncu kartları, kendi değerlendirme puanları ve admin kalibrasyonu.
--- Yalnızca EKLER: iki yeni tablo, bir görünüm (view) ve dört yeni fonksiyon. Mevcut tablolara, fonksiyonlara ve verilere
+-- Yalnızca EKLER: iki yeni tablo, bir görünüm (view) ve altı yeni fonksiyon. Mevcut tablolara, fonksiyonlara ve verilere
 -- dokunmaz; tekrar çalıştırılması güvenlidir. Kartı olmayan oyuncular geçerli kalır (kart isteğe bağlıdır).
 -- Şu an yayında olan uygulama sürümü bu migration'dan sonra aynen çalışır (yeni nesneleri kullanmaz).
 -- Uygulamanın yeni sürümü yayınlanmadan ÖNCE, 0007'den önce çalıştırılmalıdır.
@@ -85,12 +85,25 @@ from player_cards c;
 revoke all on player_cards_public from public, anon, authenticated;
 grant select on player_cards_public to service_role;
 
+-- 5a) İlk tamamlanma (atomik, tek UPDATE): kart satırı kilitliyken (save_player_card / calibrate_player_card içinde)
+--     çağrılır. Kart şu anda tamamsa (etkin değerlerle) ve daha önce hiç tamamlanmadıysa completed_at yazılır ve true döner.
+--     completed_at hiçbir zaman silinmez: kart sonradan eksik kalıp yeniden tamamlansa da "kart oluşturuldu" tekrar üretilmez.
+create or replace function mark_card_completed(p_player bigint) returns boolean language sql as $$
+  with u as (
+    update player_cards c set completed_at = now()
+    where c.player_id = p_player and c.completed_at is null
+      and coalesce((select v.completed from player_cards_public v where v.player_id = p_player), false)
+    returning 1
+  )
+  select exists (select 1 from u)
+$$;
+
 -- 5) Oyuncunun kendi kartını kaydetmesi. Oyuncu kimliği uygulamada imzalı oturumdan gelir (istemciden alınmaz).
 --    - Sürüm eşleşmezse (ör. arada admin kalibrasyonu yaptı) reddedilir; yeni kartta sürüm 0'dır.
 --    - Yalnızca seçilen mevkinin becerileri yazılır; diğer gruptaki puanlar korunur.
 --    - Admin değeri olan beceriye oyuncu yazamaz (değer sessizce korunur; doğrudan istekle de aşılamaz).
 --    - p_skills: {"speed": 7, "passing": null, ...}; null = puan verilmedi. Bilinmeyen beceri veya geçersiz değer reddedilir.
---    Dönüş: created = kart bu kayıtla ilk kez tamamlandı (bildirim yalnızca o zaman), name, primary, jersey, version.
+--    Dönüş: created = kart bu işlemle ilk kez tamamlandı (bildirim yalnızca o zaman), name, primary, jersey, version.
 create or replace function save_player_card(
   p_player bigint, p_nickname text, p_jersey int, p_primary text, p_secondary text, p_foot text, p_skills jsonb, p_version bigint
 ) returns jsonb language plpgsql as $$
@@ -100,8 +113,6 @@ declare
   v_val jsonb;
   v_int int;
   v_applicable text[];
-  v_complete boolean;
-  v_created boolean := false;
   v_name text;
 begin
   select first_name || ' ' || last_name into v_name from players where id = p_player;
@@ -145,18 +156,16 @@ begin
       where s.admin_value is null; -- kalibre edilmiş beceriyi oyuncu değiştiremez
   end loop;
 
-  select completed into v_complete from player_cards_public where player_id = p_player;
-  if v_complete and v_card.completed_at is null then
-    update player_cards set completed_at = now() where player_id = p_player;
-    v_created := true;
-  end if;
-  return jsonb_build_object('created', v_created, 'name', v_name, 'primary', p_primary, 'jersey', p_jersey, 'version', v_card.version + 1);
+  return jsonb_build_object('created', mark_card_completed(p_player), 'name', v_name, 'primary', p_primary, 'jersey', p_jersey,
+                            'version', v_card.version + 1);
 end $$;
 
 -- 6) Admin kalibrasyonu: tek tek beceri değeri verme/kaldırma veya tümünü sıfırlama, tek işlemde (atomik).
 --    p_overrides: {"speed": 7, "shooting": null}; null = admin değerini kaldır (oyuncunun değeri geri gelir).
 --    Admin kimliği uygulamada sunucudaki admin oturumundan gelir. Kartı olmayan oyuncu kalibre edilemez.
---    Oyuncunun asıl puanı hiçbir zaman değişmez. Kart oluşturuldu bildirimi tetiklenmez (completed_at'e dokunulmaz).
+--    Oyuncunun asıl puanı hiçbir zaman değişmez. Kalibrasyon kartın son eksik etkin değerini sağlayıp kartı İLK kez
+--    tamamlarsa created = true döner ("kart oluşturuldu" bildirimi; yalnızca bir kez, bkz. mark_card_completed).
+--    Dönüşte kalibrasyon ayrıntısı yoktur (bildirim yalnızca ad, mevki ve forma numarası içerir).
 create or replace function calibrate_player_card(p_player bigint, p_admin bigint, p_overrides jsonb, p_reset boolean, p_version bigint)
 returns jsonb language plpgsql as $$
 declare
@@ -166,6 +175,7 @@ declare
   v_int int;
   v_changed int := 0;
   v_n int;
+  v_name text;
 begin
   select * into v_card from player_cards where player_id = p_player for update;
   if v_card.player_id is null then
@@ -206,17 +216,70 @@ begin
     end loop;
   end if;
   update player_cards set version = version + 1, updated_at = now() where player_id = p_player;
-  return jsonb_build_object('changed', v_changed, 'version', v_card.version + 1);
+  select first_name || ' ' || last_name into v_name from players where id = p_player;
+  return jsonb_build_object('changed', v_changed, 'version', v_card.version + 1, 'created', mark_card_completed(p_player),
+                            'name', v_name, 'primary', v_card.primary_position, 'jersey', v_card.jersey_number);
 end $$;
+
+-- 7) Düzenleme ekranları için TUTARLI okuma: kart bilgisi, sürüm ve beceriler TEK SQL ifadesiyle (tek anlık görüntü)
+--    okunur. Ayrı sorgular arada işlenen bir kayıt yüzünden eski değerleri yeni sürümle eşleyebilirdi; böylece eski
+--    değerlerle yapılan kayıt sürüm kontrolünü geçebilirdi.
+--    a) Oyuncunun kendi düzenleyicisi: YALNIZCA etkin değerler ve değiştirilemeyen (kalibre edilmiş) becerilerin listesi.
+--       Oyuncunun kalibrasyon altındaki asıl değeri, admin değeri, kimin/ne zaman kalibre ettiği döndürülmez.
+--       Kart yoksa null (uygulama sürüm 0 kullanır; arada kart oluşursa kayıt sürüm kontrolünde reddedilir).
+create or replace function player_card_editor(p_player bigint) returns jsonb language sql stable as $$
+  select jsonb_build_object(
+    'nickname', c.nickname,
+    'jersey_number', c.jersey_number,
+    'primary_position', c.primary_position,
+    'secondary_position', c.secondary_position,
+    'preferred_foot', c.preferred_foot,
+    'version', c.version,
+    'values', coalesce(
+      (select jsonb_object_agg(s.skill, coalesce(s.admin_value, s.self_value)) from player_skills s
+       where s.player_id = c.player_id and coalesce(s.admin_value, s.self_value) is not null), '{}'::jsonb),
+    'locked', coalesce(
+      (select jsonb_agg(s.skill order by s.skill) from player_skills s where s.player_id = c.player_id and s.admin_value is not null),
+      '[]'::jsonb)
+  )
+  from player_cards c
+  where c.player_id = p_player
+$$;
+
+--    b) YALNIZCA ADMIN kalibrasyon ekranı (uygulama admin oturumunu doğruladıktan sonra çağırır): oyuncu adı, herkese açık
+--       kart (etkin değerler), sürüm ve beceri başına oyuncunun değeri, admin değeri, admin_at. Kart yoksa null.
+create or replace function player_card_calibration(p_player bigint) returns jsonb language sql stable as $$
+  select jsonb_build_object(
+    'id', p.id,
+    'first_name', p.first_name,
+    'last_name', p.last_name,
+    'card', to_jsonb(v),
+    'version', c.version,
+    'skills', coalesce(
+      (select jsonb_agg(jsonb_build_object('skill', s.skill, 'self', s.self_value, 'admin', s.admin_value, 'admin_at', s.admin_at)
+                        order by s.skill)
+       from player_skills s where s.player_id = c.player_id), '[]'::jsonb)
+  )
+  from players p
+  join player_cards c on c.player_id = p.id
+  join player_cards_public v on v.player_id = p.id
+  where p.id = p_player
+$$;
 
 -- Yetkiler: yalnızca sunucu (service_role).
 revoke execute on function
   card_skills(text),
+  mark_card_completed(bigint),
   save_player_card(bigint, text, int, text, text, text, jsonb, bigint),
-  calibrate_player_card(bigint, bigint, jsonb, boolean, bigint)
+  calibrate_player_card(bigint, bigint, jsonb, boolean, bigint),
+  player_card_editor(bigint),
+  player_card_calibration(bigint)
 from public, anon, authenticated;
 grant execute on function
   card_skills(text),
+  mark_card_completed(bigint),
   save_player_card(bigint, text, int, text, text, text, jsonb, bigint),
-  calibrate_player_card(bigint, bigint, jsonb, boolean, bigint)
+  calibrate_player_card(bigint, bigint, jsonb, boolean, bigint),
+  player_card_editor(bigint),
+  player_card_calibration(bigint)
 to service_role;
