@@ -2,8 +2,9 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { setAttendance } from '@/app/actions';
 import { Form } from '@/components/client';
+import { MyMatchStats } from '@/components/match-stats';
 import { ResultText, StatusBadge, TeamList } from '@/components/ui';
-import { getMatch } from '@/lib/queries';
+import { getMatch, getMatchStats, getOwnMatchStats } from '@/lib/queries';
 import { requireViewer } from '@/lib/session';
 import { formatDay, formatTime, formatWeekday, hasStarted, TEAM_TEXT, teamPlayers, type Team } from '@/lib/utils';
 
@@ -15,6 +16,12 @@ export default async function MatchPage({ params }: PageProps<'/mac/[id]'>) {
   const mine = rows.find((r) => r.player_id === playerId)?.team;
   // Buton yalnızca değiştirilebilir durumda gösterilir; asıl kontrol veritabanındadır (set_attendance).
   const editable = match.status === 'SCHEDULED' && !hasStarted(match.match_date);
+  // Gol/asist yalnızca tamamlanmış (sonucu girilmiş) maçta. Oyuncunun kendi girişi: yalnızca Mavi/Turuncu oynadıysa.
+  const completed = match.status === 'COMPLETED' && match.result !== null;
+  const [stats, own] = completed
+    ? await Promise.all([getMatchStats(match.id), playerId && (mine === 'BLUE' || mine === 'ORANGE') ? getOwnMatchStats(playerId, match.id) : []])
+    : [undefined, []];
+  const active = rows.filter((r) => r.team === 'BLUE' || r.team === 'ORANGE').length;
 
   return (
     <>
@@ -39,9 +46,22 @@ export default async function MatchPage({ params }: PageProps<'/mac/[id]'>) {
         {match.status === 'CANCELLED' && <p className="rounded-xl bg-red-50 px-3 py-2 font-semibold text-red-700">Bu maç iptal edildi.</p>}
       </section>
       {mine && <Attendance matchId={match.id} version={match.roster_version} team={mine} editable={editable} />}
+      {own[0] && (
+        <section id="istatistiklerim" className="card scroll-mt-28 space-y-3" aria-labelledby="istatistiklerim-baslik">
+          <h2 id="istatistiklerim-baslik" className="text-lg font-bold">
+            Maç İstatistiklerim
+          </h2>
+          <MyMatchStats row={own[0]} />
+        </section>
+      )}
+      {stats && (
+        <p className="px-1 text-sm text-gray-600">
+          İstatistik giren oyuncular: {stats.size}/{active}
+        </p>
+      )}
       <div className="grid gap-4 sm:grid-cols-2">
-        <TeamList title="Mavi Takım" players={teamPlayers(rows, 'BLUE')} color="blue" max={7} />
-        <TeamList title="Turuncu Takım" players={teamPlayers(rows, 'ORANGE')} color="orange" max={7} />
+        <TeamList title="Mavi Takım" players={teamPlayers(rows, 'BLUE')} color="blue" max={7} stats={stats} />
+        <TeamList title="Turuncu Takım" players={teamPlayers(rows, 'ORANGE')} color="orange" max={7} stats={stats} />
       </div>
       <TeamList title="Yedekler" players={teamPlayers(rows, 'SUBSTITUTE')} color="gray" />
       {teamPlayers(rows, 'UNAVAILABLE').length > 0 && <TeamList title="Gelemeyecekler" players={teamPlayers(rows, 'UNAVAILABLE')} color="red" />}
