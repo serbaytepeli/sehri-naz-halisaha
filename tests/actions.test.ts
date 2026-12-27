@@ -9,13 +9,14 @@ import { test } from 'node:test';
 const SOURCE = readFileSync(new URL('../app/actions.ts', import.meta.url), 'utf8');
 // setAttendance oyuncu işlemidir: kendi oturumundaki oyuncu için çalışır (aşağıdaki ayrı test).
 // retryPushCleanup: yalnızca bu cihazın imzalı bekleyen temizlik çerezindeki kayıtları siler (çıkıştan sonra oturum yoktur).
-const PUBLIC = ['playerLogin', 'adminLogin', 'logout', 'setAttendance', 'retryPushCleanup'];
+// savePlayerCard oyuncu işlemidir: yalnızca oturumdaki oyuncunun kendi kartı (tests/cards.test.ts).
+const PUBLIC = ['playerLogin', 'adminLogin', 'logout', 'setAttendance', 'retryPushCleanup', 'savePlayerCard'];
 
 test('oyuncu admin işlemi yapamaz: tüm admin action\'ları sunucuda admin() kontrolünden geçer', () => {
   const actions = [...SOURCE.matchAll(/export async function (\w+)\(/g)].map((m) => m[1]);
   const adminActions = actions.filter((a) => !PUBLIC.includes(a));
   assert.deepEqual(adminActions.sort(), [
-    'createMatch', 'pushStatus', 'removePushSubscription', 'savePushSubscription', 'saveRoster', 'sendTestPush',
+    'calibratePlayer', 'createMatch', 'pushStatus', 'removePushSubscription', 'saveNotificationPrefs', 'savePushSubscription', 'saveRoster', 'sendTestPush',
     'setMatchStatus', 'setResult', 'shareRoster', 'togglePlayer', 'updateMatchDate',
   ]);
   for (const name of adminActions) {
@@ -62,10 +63,10 @@ test('katılım bildirimi yalnızca oturumdaki oyuncu için yapılır; istemcide
   assert.match(body, /const \{ playerId \} = await getViewer\(\);\s*if \(!playerId\) return \{ error: 'Bu işlem için oyuncu girişi gerekir\.' \};/);
   assert.ok(body.indexOf('if (!playerId)') < body.indexOf('db()'));
   assert.match(body, /const matchId = id\(fd\);/);
-  assert.match(body, /rpc\('set_attendance_event', \{ p_match: matchId, p_player: playerId, p_available: available \}\)/);
+  assert.match(body, /rpc\('set_attendance_change', \{ p_match: matchId, p_player: playerId, p_available: available \}\)/);
   // Formdan yalnızca maç id'si ve yön okunur.
   assert.deepEqual([...body.matchAll(/fd(?:, |\.get\()'(\w+)'/g)].map((m) => m[1]), ['available']);
-  // Önceki liste aynı veritabanı işleminde, yalnızca oturumdaki oyuncu için okunur (set_attendance_event).
+  // Önceki liste aynı veritabanı işleminde, yalnızca oturumdaki oyuncu için okunur (set_attendance_change).
   const rest = body.replace(/p_player: playerId/, '');
   assert.ok(!/player_id|playerId'|'player'/.test(rest));
 });
@@ -86,7 +87,7 @@ test('sürüm, id, katılım yönü ve oyuncu listesi katı doğrulanır (eksik 
   assert.match(body('sourcePlayers'), /parseIdList\(fd\.get\('source_players'\)\);\s*if \(!ids\) throw/);
   const attendance = body('setAttendance');
   assert.match(attendance, /const available = parseFlag\(fd\.get\('available'\)\);\s*if \(available === null\) return \{ error:/);
-  assert.ok(attendance.indexOf('available === null') < attendance.indexOf("rpc('set_attendance_event'"));
+  assert.ok(attendance.indexOf('available === null') < attendance.indexOf("rpc('set_attendance_change'"));
   // Eski gevşek dönüşümler kalmadı.
   assert.ok(!/Number\(fd\.get\(/.test(SOURCE));
   assert.ok(!/str\(fd, 'available'\)/.test(SOURCE));
@@ -100,7 +101,7 @@ test('WhatsApp paylaşımı: mesaj yalnızca başarılı işlemden sonra, kayıt
   };
   // Admin paylaşımları admin() içinde, veritabanı işlemi başarıyla döndükten sonra güncel kayıttan üretilir.
   const result = body('setResult');
-  assert.ok(result.indexOf("must(await db().rpc('set_result'") < result.indexOf('withShare(await getMatch(id(fd)), resultShare)'));
+  assert.ok(result.indexOf("await db().rpc('set_result_change'") < result.indexOf('withShare(await getMatch(matchId), resultShare)'));
   // Kadro paylaşımı: yalnızca admin; tıklama anında en son kayıtlı kadrodan, salt okunur (yazma yok).
   const roster = body('shareRoster');
   assert.match(roster, /^export async function shareRoster\(matchId: number\) \{\s*return admin\(/);
@@ -110,7 +111,7 @@ test('WhatsApp paylaşımı: mesaj yalnızca başarılı işlemden sonra, kayıt
   // Oyuncu paylaşımı: yalnızca "gelemeyeceğim" yönünde, gerçek değişiklikte ve kendi kaydı için.
   const att = body('setAttendance');
   const share = att.indexOf('attendanceShare(');
-  assert.ok(att.indexOf("rpc('set_attendance_event'") < share);
+  assert.ok(att.indexOf("rpc('set_attendance_change'") < share);
   assert.ok(att.indexOf('if (!available) {') < share && share < att.indexOf("return { ok: team === 'SUBSTITUTE'"), 'tekrar katılımda paylaşım yok');
   assert.match(att, /if \(!from \|\| from === 'UNAVAILABLE'\) return \{ ok \};/);
   assert.match(att, /attendanceShare\(m, playerId, from\)/);

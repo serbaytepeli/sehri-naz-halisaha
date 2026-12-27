@@ -5,7 +5,7 @@ import { Form } from '@/components/client';
 import { ResultText, StatusBadge, TeamList } from '@/components/ui';
 import { getMatch } from '@/lib/queries';
 import { requireViewer } from '@/lib/session';
-import { formatDay, formatTime, formatWeekday, hasStarted, TEAM_TEXT, teamNames, type Team } from '@/lib/utils';
+import { formatDay, formatTime, formatWeekday, hasStarted, TEAM_TEXT, teamPlayers, type Team } from '@/lib/utils';
 
 export default async function MatchPage({ params }: PageProps<'/mac/[id]'>) {
   const { playerId } = await requireViewer();
@@ -40,11 +40,11 @@ export default async function MatchPage({ params }: PageProps<'/mac/[id]'>) {
       </section>
       {mine && <Attendance matchId={match.id} version={match.roster_version} team={mine} editable={editable} />}
       <div className="grid gap-4 sm:grid-cols-2">
-        <TeamList title="Mavi Takım" names={teamNames(rows, 'BLUE')} color="blue" max={7} />
-        <TeamList title="Turuncu Takım" names={teamNames(rows, 'ORANGE')} color="orange" max={7} />
+        <TeamList title="Mavi Takım" players={teamPlayers(rows, 'BLUE')} color="blue" max={7} />
+        <TeamList title="Turuncu Takım" players={teamPlayers(rows, 'ORANGE')} color="orange" max={7} />
       </div>
-      <TeamList title="Yedekler" names={teamNames(rows, 'SUBSTITUTE')} color="gray" />
-      {teamNames(rows, 'UNAVAILABLE').length > 0 && <TeamList title="Gelemeyecekler" names={teamNames(rows, 'UNAVAILABLE')} color="red" />}
+      <TeamList title="Yedekler" players={teamPlayers(rows, 'SUBSTITUTE')} color="gray" />
+      {teamPlayers(rows, 'UNAVAILABLE').length > 0 && <TeamList title="Gelemeyecekler" players={teamPlayers(rows, 'UNAVAILABLE')} color="red" />}
     </>
   );
 }

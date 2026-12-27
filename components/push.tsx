@@ -3,6 +3,7 @@
 import { useRouter } from 'next/navigation';
 import { startTransition, useEffect, useState, useSyncExternalStore } from 'react';
 import type { State } from '@/app/actions';
+import { CATEGORIES, CATEGORY_TEXT, type Category, type Prefs } from '@/lib/push';
 import { currentSubscription, unsubscribeThisDevice } from '@/lib/push-browser';
 
 type Status = 'loading' | 'unconfigured' | 'install' | 'unsupported' | 'denied' | 'off' | 'on';
@@ -298,5 +299,69 @@ export function PushCleanupNotice({ retry }: { retry: () => Promise<{ ok: boolea
         {state === 'trying' ? 'Deneniyor…' : 'Tekrar Dene'}
       </button>
     </div>
+  );
+}
+
+/**
+ * Admin bildirim kategorileri (yalnızca oturumdaki adminin kendi tercihleri; tüm cihazlarına uygulanır).
+ * Kategori kapatmak cihaz aboneliğini silmez. Test bildirimi tercihlerden etkilenmez.
+ */
+export function NotificationPrefs({ initial, save }: { initial: Prefs; save: Action }) {
+  const [prefs, setPrefs] = useState<Prefs>(initial);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<State>(null);
+
+  async function toggle(c: Category) {
+    const next = { ...prefs, [c]: !prefs[c] };
+    setBusy(true);
+    setNote(null);
+    setPrefs(next);
+    try {
+      const res = await save(next);
+      setNote(res);
+      if (res?.error) setPrefs(prefs); // kaydedilmediyse eski hâline döner
+    } catch {
+      setPrefs(prefs);
+      setNote({ error: 'İşlem tamamlanamadı. Lütfen tekrar deneyin.' });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="card space-y-3" aria-labelledby="bildirim-tercihleri">
+      <div>
+        <h2 id="bildirim-tercihleri" className="font-bold">
+          Bildirim Tercihleri
+        </h2>
+        <p className="text-sm text-gray-600">Hangi olaylarda bildirim almak istediğinizi seçin. Tercihler tüm cihazlarınızda geçerlidir.</p>
+      </div>
+      <ul className="divide-y divide-gray-100">
+        {CATEGORIES.map((c) => (
+          <li key={c}>
+            <label className="flex min-h-12 cursor-pointer items-center justify-between gap-3 py-1">
+              <span className="min-w-0 text-sm font-medium">{CATEGORY_TEXT[c]}</span>
+              <input
+                type="checkbox"
+                role="switch"
+                name={c}
+                checked={prefs[c]}
+                disabled={busy}
+                onChange={() => toggle(c)}
+                className="peer sr-only"
+                aria-checked={prefs[c]}
+              />
+              <span
+                aria-hidden="true"
+                className="relative h-7 w-12 shrink-0 rounded-full bg-gray-300 transition-colors peer-checked:bg-green-700 peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-green-800 peer-disabled:opacity-60 after:absolute after:top-0.5 after:left-0.5 after:size-6 after:rounded-full after:bg-white after:shadow after:transition-transform peer-checked:after:translate-x-5"
+              />
+            </label>
+          </li>
+        ))}
+      </ul>
+      <p role="status" aria-live="polite" className="text-sm empty:hidden">
+        {note?.error ? <span className="font-medium text-red-600">{note.error}</span> : note?.ok ? <span className="font-medium text-green-700">✓ {note.ok}</span> : null}
+      </p>
+    </section>
   );
 }

@@ -2,7 +2,18 @@
 import { after } from 'next/server';
 import { sendNotification } from 'web-push';
 import { db, must } from '@/lib/db';
-import { deliver, pushConfig, validEndpoint, type Delivery, type PushConfig, type PushPayload, type StoredSubscription } from '@/lib/push';
+import {
+  deliver,
+  planDelivery,
+  prefsFrom,
+  pushConfig,
+  validEndpoint,
+  type Delivery,
+  type Draft,
+  type PushConfig,
+  type PushPayload,
+  type StoredSubscription,
+} from '@/lib/push';
 
 /** Ortam değişkenleri eksik veya geçersizse null: uygulama bildirimsiz, normal şekilde çalışır. */
 export const getPushConfig = () => pushConfig(process.env);
@@ -32,20 +43,29 @@ async function sendTo(cfg: PushConfig, subs: StoredSubscription[], p: PushPayloa
   return result;
 }
 
+/** PostgREST birebir ilişkileri nesne veya tek elemanlı dizi olarak döndürebilir. */
+type OneOf<T> = T | T[] | null;
+const one = <T>(v: OneOf<T>): T | null => (Array.isArray(v) ? (v[0] ?? null) : v);
+type Row = StoredSubscription & { admin_id: number; admins: OneOf<{ admin_notification_prefs: OneOf<Record<string, unknown>> }> };
+
 /**
  * Kayıt veritabanına işlendikten SONRA çağrılır. Gönderim yanıt döndükten sonra after() ile yapılır (Vercel'de
  * waitUntil ile istek ömrü uzatılır): işlemi yavaşlatmaz, başarısızlığı işlemi geri almaz veya hata göstermez.
- * Tüm aktif adminlerin tüm cihazlarına gönderilir.
+ * Aktif adminlerin cihazlarına, her admine kendi kategori tercihlerine göre tek bildirim (lib/push.ts planDelivery).
  */
-export function notifyAdmins(p: PushPayload | null) {
+export function notifyAdmins(d: Draft | null) {
   const cfg = getPushConfig();
-  if (!p || !cfg) return;
+  if (!d || !cfg) return;
   after(async () => {
     try {
-      const subs: StoredSubscription[] = must(
-        await db().from('push_subscriptions').select('id, endpoint, p256dh, auth, admins!inner(is_active)').eq('admins.is_active', true),
+      const rows = must<Row[]>(
+        await db()
+          .from('push_subscriptions')
+          .select('id, endpoint, p256dh, auth, admin_id, admins!inner(is_active, admin_notification_prefs(registrations, attendance, substitutes, roster, matches, results, cards))')
+          .eq('admins.is_active', true),
       );
-      if (subs.length) await sendTo(cfg, subs, p);
+      const recipients = rows.map(({ admins, ...r }) => ({ ...r, prefs: prefsFrom(one(one(admins)?.admin_notification_prefs ?? null)) }));
+      await Promise.all(planDelivery(d, recipients).map(({ payload, subs }) => sendTo(cfg, subs, payload)));
     } catch {
       console.error('Admin bildirimi gönderilemedi.');
     }
