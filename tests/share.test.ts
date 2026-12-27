@@ -547,3 +547,29 @@ test('akış: sonuç girişi ve düzeltmesi kayıtlı sonuçtan mesaj üretir; l
   await assert.rejects(pg.query('select set_result($1, $2)', [c, 'BLUE']));
   assert.equal(resultShare(await snapshot(c)), null);
 });
+
+/* ---------- PR #9: kaleci simgesi ---------- */
+
+test('WhatsApp: kartında ana mevkisi Kaleci olan oyuncunun yanında 🧤; puan, numara ve diğer biçim değişmez', () => {
+  const gk = (r: RosterRow, position: string | null, jersey: number | null = null): RosterRow => ({
+    ...r,
+    players: { ...r.players, player_cards: position || jersey ? { primary_position: position, jersey_number: jersey } : null },
+  });
+  const rows = full([row(20, 'SUBSTITUTE')]).map((r) =>
+    r.player_id === 1 ? gk(r, 'GK', 1) : r.player_id === 8 ? gk(r, 'GK') : r.player_id === 2 ? gk(r, 'FWD', 9) : r.player_id === 20 ? gk(r, 'GK') : r,
+  );
+  const text = rosterShare(snap({ match_players: rows }))!.text;
+  assert.match(text, /^1\. Oyuncu No1 🧤$/m);
+  assert.match(text, /^\d\. Oyuncu No8 🧤$/m);
+  assert.match(text, /^- Oyuncu No20 🧤$/m, 'yedekte de');
+  assert.match(text, /^\d\. Oyuncu No2$/m, 'diğer mevkilerde simge yok');
+  assert.ok(!/#\d|Forvet|Kaleci|\b9\b/.test(text.replace(/https?:\S+/g, '')), 'numara, mevki adı veya puan yazılmaz');
+  // Kartsız kadro: mesaj PR #8 ile birebir aynı.
+  assert.equal(rosterShare(snap())!.text, rosterShare(snap({ match_players: full() }))!.text);
+  assert.ok(!rosterShare(snap())!.text.includes('🧤'));
+  // Eksik kadro mesajında da (dizi biçiminde gelen kart ilişkisi dahil).
+  const missingRows = rows.filter((r) => r.player_id !== 3).map((r) => (r.player_id === 1 ? { ...r, players: { ...r.players, player_cards: [{ primary_position: 'GK', jersey_number: 1 }] } } : r));
+  const missing = rosterShare(snap({ match_players: missingRows }))!.text;
+  assert.match(missing, /❌ BOŞ/);
+  assert.match(missing, /^1\. Oyuncu No1 🧤$/m);
+});

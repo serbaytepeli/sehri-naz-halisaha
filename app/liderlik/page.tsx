@@ -1,3 +1,4 @@
+import { PlayerLink } from '@/components/cards';
 import { EmptyState } from '@/components/ui';
 import { db, must } from '@/lib/db';
 import { fullName, rankPlayers, winRateText, type StatRow } from '@/lib/utils';
@@ -52,7 +53,9 @@ export default async function LeaderboardPage() {
               <span className="text-2xl leading-none" role="img" aria-label={`${rank + 1}. sıra`}>
                 {MEDALS[rank]}
               </span>
-              <p className="min-w-0 flex-1 text-sm font-semibold leading-tight">{fullName(r)}</p>
+              <p className="min-w-0 flex-1 text-sm font-semibold leading-tight">
+                <PlayerLink id={r.id}>{fullName(r)}</PlayerLink>
+              </p>
               <p className="shrink-0 text-xs text-gray-600">{r.wins} galibiyet</p>
             </div>
           ))}
@@ -83,7 +86,9 @@ export default async function LeaderboardPage() {
               {rows.map((r, i) => (
                 <tr key={r.id} className={`border-t border-gray-100 ${i < 3 && r.played > 0 ? 'bg-amber-50/60' : ''}`}>
                   <td className="py-2.5 pl-2 font-semibold tabular-nums">{(r.played > 0 && MEDALS[i]) || i + 1}</td>
-                  <td className="break-words py-2.5 pl-1 pr-1">{fullName(r)}</td>
+                  <td className="break-words py-2.5 pl-1 pr-1">
+                    <PlayerLink id={r.id}>{fullName(r)}</PlayerLink>
+                  </td>
                   <td className="text-center tabular-nums">{r.played}</td>
                   <td className="text-center font-bold text-green-800 tabular-nums">{r.wins}</td>
                   <td className="text-center tabular-nums">{r.draws}</td>

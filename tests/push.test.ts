@@ -15,11 +15,15 @@ import {
   parseSubscription,
   releaseDevice,
   pushConfig,
-  rosterPush,
+  attendancePush,
+  compose,
+  DEFAULT_PREFS,
+  rosterSavePush,
   testPush,
-  unavailablePush,
   validEndpoint,
   type AttendanceChange,
+  type Draft,
+  type Prefs,
   type DeviceIO,
   type DeviceRef,
   type Snapshot,
@@ -28,19 +32,23 @@ import {
 
 const DATE = '2026-12-23T19:00:00+00:00'; // 23 Aralık 2026 Çarşamba, 22.00 İstanbul
 const snap = (blue: number, orange: number, extra: Partial<Snapshot> = {}): Snapshot => ({
-  blue, orange, version: 5, status: 'SCHEDULED', upcoming: true, date: DATE, ...extra,
+  blue, orange, subs: 2, version: 5, status: 'SCHEDULED', upcoming: true, date: DATE, ...extra,
 });
 const away = (from: AttendanceChange['from'], before: Snapshot, after: Snapshot, name = 'Ahmet Yılmaz'): AttendanceChange => ({
   team: 'UNAVAILABLE', from, name, before, after,
 });
 
-/* ---------- Olaylar ---------- */
+/* ---------- Olaylar (PR #8 davranışı, PR #9 taslak/tercih yapısıyla) ---------- */
+
+const push = (d: Draft | null, prefs: Prefs = DEFAULT_PREFS) => compose(d, prefs);
+const rosterPush = (id: number, c: { before: Snapshot | null; after: Snapshot | null }) => push(rosterSavePush(id, { ...c, moves: [], completed_before: false }));
+const unavailablePush = (id: number, c: AttendanceChange) => push(attendancePush(id, c));
 
 test('A: oyuncu gelemeyeceğini bildirdi; eksiklik yarattıysa TEK birleşik bildirim', () => {
   const p = unavailablePush(12, away('BLUE', snap(7, 7), snap(6, 7)));
   assert.deepEqual(p, {
     title: 'Şehri Naz Halısaha',
-    body: '❌ Ahmet Yılmaz gelemeyeceğini bildirdi.\n🔵 Mavi: 6/7 · 🟠 Turuncu: 7/7\n⚠️ 1 oyuncuya ihtiyaç var.',
+    body: '❌ Ahmet Yılmaz gelemeyeceğini bildirdi.\n🔵 Mavi 6/7 · 🟠 Turuncu 7/7\n⚠️ 1 oyuncuya ihtiyaç var.',
     url: '/mac/12',
     tag: 'mac-12-v5',
   });
@@ -50,12 +58,12 @@ test('A: oyuncu gelemeyeceğini bildirdi; eksiklik yarattıysa TEK birleşik bil
 
 test('A: kadro hâlâ tamsa (yedekten ayrıldı) uyarı satırı yok', () => {
   const p = unavailablePush(12, away('SUBSTITUTE', snap(7, 7), snap(7, 7)));
-  assert.equal(p?.body, '❌ Ahmet Yılmaz gelemeyeceğini bildirdi.\n🔵 Mavi: 7/7 · 🟠 Turuncu: 7/7');
+  assert.equal(p?.body, '❌ Ahmet Yılmaz gelemeyeceğini bildirdi.\n🔵 Mavi 7/7 · 🟠 Turuncu 7/7\n👥 Toplam yedek sayısı: 2');
 });
 
-test('A: tekrar gönderim, tekrar katılım, iptal/tamamlanmış/başlamış maç bildirim üretmez', () => {
+test('A: tekrar gönderim, iptal/tamamlanmış/başlamış maç bildirim üretmez', () => {
   assert.equal(unavailablePush(1, away('UNAVAILABLE', snap(6, 7), snap(6, 7))), null, 'zaten gelemeyecekti');
-  assert.equal(unavailablePush(1, { ...away('UNAVAILABLE', snap(6, 7), snap(6, 7)), team: 'SUBSTITUTE' }), null, 'tekrar katılım');
+  assert.equal(unavailablePush(1, { ...away('SUBSTITUTE', snap(6, 7), snap(6, 7)), team: 'SUBSTITUTE' }), null, 'değişiklik yok');
   assert.equal(unavailablePush(1, away('BLUE', snap(7, 7), snap(6, 7), '')), null);
   assert.equal(unavailablePush(1, away('BLUE', snap(7, 7), snap(6, 7, { status: 'CANCELLED' }))), null);
   assert.equal(unavailablePush(1, away('BLUE', snap(7, 7), snap(6, 7, { status: 'COMPLETED' }))), null);
@@ -71,7 +79,7 @@ test('B/D: eksik → 7+7 gerçek geçişte "Kadrolar tamamlandı!" (İstanbul ta
   const p = rosterPush(12, { before: snap(6, 7), after: snap(7, 7, { version: 9 }) });
   assert.deepEqual(p, {
     title: 'Şehri Naz Halısaha',
-    body: '✅ Kadrolar tamamlandı!\n🔵 Mavi: 7/7 · 🟠 Turuncu: 7/7\n📅 23 Aralık Çarşamba, 22.00',
+    body: '✅ Kadrolar tamamlandı!\n🔵 Mavi 7/7 · 🟠 Turuncu 7/7\n👥 Yedek sayısı: 2\n📅 23 Aralık Çarşamba, 22.00',
     url: '/mac/12',
     tag: 'mac-12-v9',
   });
@@ -82,14 +90,13 @@ test('B/D: eksik → 7+7 gerçek geçişte "Kadrolar tamamlandı!" (İstanbul ta
 
 test('C: 7+7 → eksik geçişte "Kadroda eksiklik oluştu!"', () => {
   const p = rosterPush(12, { before: snap(7, 7), after: snap(6, 7) });
-  assert.equal(p?.body, '⚠️ Kadroda eksiklik oluştu!\n🔵 Mavi: 6/7 · 🟠 Turuncu: 7/7\n1 oyuncuya ihtiyaç var.');
+  assert.equal(p?.body, '⚠️ Kadroda eksiklik oluştu!\n🔵 Mavi 6/7 · 🟠 Turuncu 7/7\n1 oyuncuya ihtiyaç var.');
   assert.equal(rosterPush(12, { before: snap(7, 7), after: snap(5, 6) })?.body.split('\n')[2], '3 oyuncuya ihtiyaç var.');
 });
 
-test('geçiş olmayan değişiklikler bildirim üretmez (takım değişimi, eksikken ekleme/çıkarma)', () => {
+test('geçiş olmayan değişiklikler bildirim üretmez (takım değişimi, eksikken ekleme)', () => {
   assert.equal(rosterPush(1, { before: snap(7, 7), after: snap(7, 7, { version: 6 }) }), null, 'iki takım tam kalarak değişim');
   assert.equal(rosterPush(1, { before: snap(5, 7), after: snap(6, 7) }), null);
-  assert.equal(rosterPush(1, { before: snap(6, 7), after: snap(5, 7) }), null);
   assert.equal(rosterPush(1, { before: null, after: snap(7, 7) }), null);
 });
 
@@ -483,21 +490,29 @@ test('çıkış ve giriş akışı (kaynak kod): bilgi kaybolmadan, çıkış he
   assert.match(read('app/layout.tsx'), /\{cleanupPending && <PushCleanupNotice retry=\{retryPushCleanup\} \/>\}/);
 });
 
-test('olay bildirimleri yalnızca kayıt başarılı olduktan sonra ve yalnızca üç yerde', () => {
-  assert.equal([...ACTIONS.matchAll(/notifyAdmins\(/g)].length, 3);
-  // Kopyalamalı maç oluşturma: create_match ile aynı işlemde yeni maçın özeti; boş → kopyalanan kadro.
-  const create = fn('createMatch');
-  assert.ok(create.indexOf("rpc('create_match_event'") < create.indexOf('notifyAdmins(after && rosterPush(created.id, { before: { ...after, blue: 0, orange: 0 }, after }))'));
-  const save = fn('saveRoster');
-  assert.ok(save.indexOf("rpc('save_roster_event'") < save.indexOf('notifyAdmins(rosterPush(matchId, change))'));
-  assert.match(save, /const change = must<RosterChange>\(/, 'hata varsa must() fırlatır, bildirim satırına gelinmez');
-  const att = fn('setAttendance');
-  assert.ok(att.indexOf("rpc('set_attendance_event'") < att.indexOf('notifyAdmins(unavailablePush(matchId, change))'));
-  assert.ok(att.indexOf('if (!available) {') < att.indexOf('notifyAdmins('), 'yalnızca "gelemeyeceğim" yönünde');
+test('olay bildirimleri yalnızca kayıt başarılı olduktan sonra (must() hata fırlatır, bildirim satırına gelinmez)', () => {
+  // PR #9: kayıt, maç oluşturma, iptal, kadro, sonuç, katılım, kart kaydı, kalibrasyon: her işlemde en fazla bir notifyAdmins.
+  assert.equal([...ACTIONS.matchAll(/notifyAdmins\(/g)].length, 8);
+  const order = (name: string, rpc: string, call: string) => {
+    const body = fn(name);
+    assert.ok(body.indexOf(`rpc('${rpc}'`) > 0 && body.indexOf(`rpc('${rpc}'`) < body.indexOf(call), `${name}: ${rpc} → ${call}`);
+    assert.equal([...body.matchAll(/notifyAdmins\(/g)].length, 1, `${name}: tek bildirim`);
+  };
+  order('playerLogin', 'register_player', 'notifyAdmins(registrationPush(reg))');
+  order('createMatch', 'create_match_change', 'notifyAdmins(matchCreatedPush(created.id, created.after))');
+  order('setMatchStatus', 'set_match_status_change', 'notifyAdmins(matchCancelledPush(matchId, r.date))');
+  order('saveRoster', 'save_roster_change', 'notifyAdmins(rosterSavePush(matchId, change))');
+  order('setResult', 'set_result_change', 'notifyAdmins(resultPush(matchId, change))');
+  order('setAttendance', 'set_attendance_change', 'notifyAdmins(attendancePush(matchId, change))');
+  order('savePlayerCard', 'save_player_card', 'notifyAdmins(cardCreatedPush(playerId, r))');
+  assert.match(fn('setMatchStatus'), /if \(!r\.changed \|\| !r\.date\) throw/, 'tekrar istek değişiklik yapmaz ve bildirim üretmez');
+  // Kalibrasyon yalnızca kartı İLK kez tamamladığında (created, veritabanında bir kez) "kart oluşturuldu" üretir.
+  order('calibratePlayer', 'calibrate_player_card', 'notifyAdmins(cardCreatedPush(playerId, r))');
   const notify = read('lib/notify.ts');
   // Gönderim yanıttan sonra after() ile; yalnızca aktif adminler; hata yutulur; VAPID yoksa hiçbir şey yapılmaz.
-  assert.match(notify, /if \(!p \|\| !cfg\) return;\s*after\(async \(\) => \{\s*try \{/);
-  assert.match(notify, /admins!inner\(is_active\)'\)\.eq\('admins\.is_active', true\)/);
+  assert.match(notify, /if \(!d \|\| !cfg\) return;\s*after\(async \(\) => \{\s*try \{/);
+  assert.match(notify, /admins!inner\(is_active, admin_notification_prefs\([^)]*\)\)'\)\s*\.eq\('admins\.is_active', true\)/);
+  assert.match(notify, /planDelivery\(d, recipients\)/);
   assert.match(notify, /deliver\(subs\.filter\(\(s\) => validEndpoint\(s\.endpoint\)\)/);
   assert.match(notify, /timeout: TIMEOUT_MS/);
 });

@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { startTransition, useActionState, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { State } from '@/app/actions';
-import { BallIcon, ResultText, SettingsIcon, TrophyIcon, UserIcon } from '@/components/ui';
+import { BallIcon, ResultText, SettingsIcon, TrophyIcon, UserIcon, UsersIcon } from '@/components/ui';
 import { canShareNatively, copyMessage, shareNatively } from '@/lib/clipboard';
 import { canShare, isMobileDevice, isRosterExpired, isStaleRoster, ROSTER_TTL_MS, whatsappAppUrl, whatsappUrl } from '@/lib/share';
 import { formatTime, resultBlockReason, rosterChanged, type Result, type Roster, type Team } from '@/lib/utils';
@@ -319,15 +319,16 @@ function ShareBox({ label, text, load, currentKey }: { label: string; text?: str
 const NAV = [
   { href: '/', label: 'Maçlar', Icon: BallIcon },
   { href: '/liderlik', label: 'Liderlik', Icon: TrophyIcon },
+  { href: '/oyuncular', label: 'Oyuncular', Icon: UsersIcon },
   { href: '/hesap', label: 'Hesabım', Icon: UserIcon },
   { href: '/admin', label: 'Yönetim', Icon: SettingsIcon },
 ];
 
-/** Üst yatay menü: dört öğe her ekran genişliğinde görünür. */
+/** Üst yatay menü: beş öğe her ekran genişliğinde (320 px dahil) görünür. */
 export function Nav() {
   const path = usePathname();
   return (
-    <nav aria-label="Ana menü" className="grid grid-cols-4 gap-1 pb-2">
+    <nav aria-label="Ana menü" className="grid grid-cols-5 gap-0.5 pb-2 sm:gap-1">
       {NAV.map(({ href, label, Icon }) => {
         const active = href === '/' ? path === '/' || path.startsWith('/mac') : path.startsWith(href);
         return (
@@ -335,7 +336,7 @@ export function Nav() {
             key={href}
             href={href}
             aria-current={active ? 'page' : undefined}
-            className={`flex min-h-11 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1.5 text-xs font-medium sm:flex-row sm:gap-2 sm:text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white ${
+            className={`flex min-h-11 flex-col items-center justify-center gap-0.5 rounded-xl px-0.5 py-1.5 text-[11px] font-medium min-[360px]:text-xs sm:flex-row sm:gap-2 sm:text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white ${
               active ? 'bg-white text-green-900' : 'text-white/80 hover:bg-white/10 hover:text-white'
             }`}
           >

@@ -5,18 +5,26 @@ import { redirect } from 'next/navigation';
 import { checkAdminLogin, type AdminRow } from '@/lib/crypto';
 import { db, errorMessage, must, UserError } from '@/lib/db';
 import { getPushConfig, notifyAdmins, sendTestTo } from '@/lib/notify';
+import { ALL_SKILLS, parseCardForm, parseOverrides, type Position } from '@/lib/cards';
 import {
+  attendancePush,
+  cardCreatedPush,
+  CATEGORIES,
+  matchCancelledPush,
+  matchCreatedPush,
   parseSubscription,
+  registrationPush,
   releaseDevice,
-  rosterPush,
+  resultPush,
+  rosterSavePush,
   testPush,
-  unavailablePush,
   validEndpoint,
   type AttendanceChange,
   type DeviceIO,
   type DeviceRef,
   logoutRef,
-  type RosterChange,
+  type Prefs,
+  type RosterSave,
   type Snapshot,
 } from '@/lib/push';
 import { getMatch } from '@/lib/queries';
@@ -58,7 +66,12 @@ export async function playerLogin(_: State, fd: FormData): Promise<State> {
   if (!phone) return { error: 'Geçerli bir cep telefonu numarası girin (ör. 0532 123 45 67).' };
   try {
     await rateLimit(await clientKey('player'), 20, 600);
-    const playerId = must(await db().rpc('player_login', { p_first: first, p_last: last, p_phone: phone }));
+    // register_player: player_login ile aynı işlemde "yeni kayıt mı" bilgisi (mevcut oyuncunun girişi yeni kayıt değildir).
+    const reg = must<{ id: number; created: boolean; name: string; total: number }>(
+      await db().rpc('register_player', { p_first: first, p_last: last, p_phone: phone }),
+    );
+    const playerId = reg.id;
+    notifyAdmins(registrationPush(reg)); // yalnızca kayıt işlendikten sonra; telefon bildirime girmez
     // Hesap değişimi: bu cihazdaki admin bildirim kaydı, yalnızca aynı cihazda o adminin oturumu hâlâ açıksa korunur.
     await releaseThisDevice((await getViewer()).adminId);
     await setSession('player', playerId);
@@ -172,18 +185,17 @@ function int(fd: FormData, key: string): number {
 export async function createMatch(_: State, fd: FormData) {
   const copy = fd.get('copy') === '1';
   return admin(copy ? 'Maç oluşturuldu, önceki maçın kadrosu kopyalandı.' : 'Maç oluşturuldu.', async () => {
-    // create_match ile aynı işlemde yeni maçın kadro özeti döner: kopyalanan kadro 7+7 ise "Kadrolar tamamlandı!"
-    // (yeni maç kadrosuz başlar; boş → 7+7 gerçek bir tamamlanmadır).
+    // create_match ile aynı işlemde yeni maçın kadro durumu döner: "Yeni maç oluşturuldu" ve kopyalanan kadro 7+7 ise
+    // "Kadrolar tamamlandı" TEK bildirimde (yeni maç kadrosuz başlar; boş → 7+7 gerçek bir tamamlanmadır).
     const created = must<{ id: number; after: Snapshot | null }>(
-      await db().rpc('create_match_event', {
+      await db().rpc('create_match_change', {
         p_date: matchDate(fd),
         p_copy_from: copy ? int(fd, 'source') : null,
         p_source_version: copy ? int(fd, 'source_version') : null,
         p_source_players: copy ? sourcePlayers(fd) : null,
       }),
     );
-    const after = created.after;
-    notifyAdmins(after && rosterPush(created.id, { before: { ...after, blue: 0, orange: 0 }, after }));
+    notifyAdmins(matchCreatedPush(created.id, created.after));
   });
 }
 
@@ -204,8 +216,11 @@ export async function setMatchStatus(_: State, fd: FormData) {
   const cancel = str(fd, 'status') === 'CANCELLED';
   return admin(cancel ? 'Maç iptal edildi.' : 'Maç tekrar planlandı.', async () => {
     const [from, to] = cancel ? ['SCHEDULED', 'CANCELLED'] : ['CANCELLED', 'SCHEDULED'];
-    const rows = must(await db().from('matches').update({ status: to }).eq('id', id(fd)).eq('status', from).select('id'));
-    if (!rows.length) throw new UserError('Maç durumu değiştirilemedi. Sayfayı yenileyip tekrar deneyin.');
+    const matchId = id(fd);
+    // Yalnızca beklenen durumdan geçiş: ikinci istek hiçbir şeyi değiştirmez (tekrar bildirim de olmaz).
+    const r = must<{ changed: boolean; date: string | null }>(await db().rpc('set_match_status_change', { p_match: matchId, p_from: from, p_to: to }));
+    if (!r.changed || !r.date) throw new UserError('Maç durumu değiştirilemedi. Sayfayı yenileyip tekrar deneyin.');
+    if (cancel) notifyAdmins(matchCancelledPush(matchId, r.date));
   });
 }
 
@@ -218,9 +233,9 @@ export async function saveRoster(_: State, fd: FormData) {
       teams[value as Team].push(playerId);
     }
     const matchId = id(fd);
-    // save_roster ile aynı işlemde kayıttan önceki ve sonraki kadro özeti döner (lib/push.ts rosterPush).
-    const change = must<RosterChange>(
-      await db().rpc('save_roster_event', {
+    // save_roster ile aynı işlemde kayıttan önceki/sonraki kadro durumu ve değişen oyuncular döner (lib/push.ts rosterSavePush).
+    const change = must<RosterSave>(
+      await db().rpc('save_roster_change', {
         p_match: matchId,
         p_blue: teams.BLUE,
         p_orange: teams.ORANGE,
@@ -230,7 +245,7 @@ export async function saveRoster(_: State, fd: FormData) {
         p_version: int(fd, 'version'),
       }),
     );
-    notifyAdmins(rosterPush(matchId, change)); // yalnızca kayıt başarılı olduktan sonra
+    notifyAdmins(rosterSavePush(matchId, change)); // yalnızca kayıt başarılı olduktan sonra; tüm değişiklikler tek bildirimde
   });
 }
 
@@ -238,8 +253,12 @@ export async function setResult(_: State, fd: FormData) {
   return admin('Maç sonucu kaydedildi.', async () => {
     const result = str(fd, 'result');
     if (!['BLUE', 'ORANGE', 'DRAW'].includes(result)) throw new UserError('Geçersiz sonuç.');
-    must(await db().rpc('set_result', { p_match: id(fd), p_result: result }));
-    return withShare(await getMatch(id(fd)), resultShare);
+    const matchId = id(fd);
+    const change = must<{ before: 'BLUE' | 'ORANGE' | 'DRAW' | null; after: 'BLUE' | 'ORANGE' | 'DRAW'; date: string }>(
+      await db().rpc('set_result_change', { p_match: matchId, p_result: result }),
+    );
+    notifyAdmins(resultPush(matchId, change)); // aynı sonucun tekrar kaydı bildirim üretmez
+    return withShare(await getMatch(matchId), resultShare);
   });
 }
 
@@ -260,14 +279,14 @@ export async function setAttendance(_: State, fd: FormData): Promise<State> {
   if (available === null) return { error: 'Geçersiz işlem. Sayfayı yenileyip tekrar deneyin.' };
   try {
     const matchId = id(fd);
-    // Önceki liste aynı işlemde (set_attendance_event) okunur: paylaşım ve admin bildirimi yalnızca durum gerçekten
+    // Önceki liste aynı işlemde (set_attendance_change) okunur: paylaşım ve admin bildirimi yalnızca durum gerçekten
     // değiştiyse üretilir (tekrar gönderimde veya eşzamanlı ikinci istekte yeni olay yok).
     const change = must<AttendanceChange>(
-      await db().rpc('set_attendance_event', { p_match: matchId, p_player: playerId, p_available: available }),
+      await db().rpc('set_attendance_change', { p_match: matchId, p_player: playerId, p_available: available }),
     );
     const { team, from } = change;
+    notifyAdmins(attendancePush(matchId, change)); // kayıt işlendi ve liste gerçekten değiştiyse; gönderim yanıttan sonra
     if (!available) {
-      notifyAdmins(unavailablePush(matchId, change)); // kayıt işlendi; gönderim yanıttan sonra
       const ok = 'Katılamayacağın bildirildi. Yönetici kadroyu yeniden düzenleyebilir.';
       if (!from || from === 'UNAVAILABLE') return { ok };
       // Mesaj, kaydedilmiş güncel kadrodan üretilir.
@@ -279,6 +298,81 @@ export async function setAttendance(_: State, fd: FormData): Promise<State> {
   } finally {
     revalidatePath('/', 'layout');
   }
+}
+
+/* ---------- Oyuncu kartı ---------- */
+
+/**
+ * Oyuncu kendi kartını kaydeder. Oyuncu kimliği yalnızca imzalı oturumdan alınır (formdaki id okunmaz). Yalnızca izin verilen
+ * alanlar formdan okunur (lib/cards.ts parseCardForm): ortalama, admin değeri veya başka oyuncu atanamaz. Admin tarafından
+ * kalibre edilmiş beceriler veritabanında korunur; sürüm eşleşmezse (ör. arada kalibrasyon yapıldı) kayıt reddedilir.
+ */
+export async function savePlayerCard(_: State, fd: FormData): Promise<State> {
+  const { playerId } = await getViewer();
+  if (!playerId) return { error: 'Bu işlem için oyuncu girişi gerekir.' };
+  const card = parseCardForm((k) => fd.get(k));
+  if (typeof card === 'string') return { error: card };
+  const version = parseNonNegInt(fd.get('version'));
+  if (version === null) return { error: 'Geçersiz kayıt. Sayfayı yenileyip tekrar dene.' };
+  try {
+    await rateLimit(`card:${playerId}`, 30, 600);
+    const r = must<{ created: boolean; name: string; primary: Position; jersey: number | null }>(
+      await db().rpc('save_player_card', {
+        p_player: playerId,
+        p_nickname: card.nickname,
+        p_jersey: card.jersey,
+        p_primary: card.primary,
+        p_secondary: card.secondary,
+        p_foot: card.foot,
+        p_skills: card.skills,
+        p_version: version,
+      }),
+    );
+    notifyAdmins(cardCreatedPush(playerId, r)); // yalnızca kart ilk kez tamamlandığında
+    return { ok: r.created ? 'Oyuncu kartın oluşturuldu! ⚽' : 'Oyuncu kartın kaydedildi.' };
+  } catch (e) {
+    return { error: errorMessage(e) };
+  } finally {
+    revalidatePath('/', 'layout');
+  }
+}
+
+/**
+ * Admin kalibrasyonu: tek tek beceri değeri verme/kaldırma (o_<beceri>: '' = kaldır) veya tümünü sıfırlama (reset=1).
+ * Admin kimliği oturumdan. Oyuncunun asıl puanı değişmez. Sürüm eşleşmezse (ör. oyuncu arada kaydetti) reddedilir.
+ * Kalibrasyon kartı ilk kez tamamlarsa "kart oluşturuldu" bildirimi gider (oyuncunun kaydındaki gibi, bir kez).
+ */
+export async function calibratePlayer(_: State, fd: FormData) {
+  const reset = fd.get('reset') === '1';
+  return admin(reset ? 'Tüm kalibrasyonlar sıfırlandı.' : 'Kalibrasyon kaydedildi.', async () => {
+    const adminId = await sessionAdmin();
+    const playerId = id(fd);
+    const version = int(fd, 'version');
+    const overrides = reset ? {} : parseOverrides((k) => fd.get(k), ALL_SKILLS);
+    if (typeof overrides === 'string') throw new UserError(overrides);
+    await rateLimit(`calibrate:${adminId}`, 60, 600);
+    const r = must<{ created: boolean; name: string; primary: Position; jersey: number | null }>(
+      await db().rpc('calibrate_player_card', { p_player: playerId, p_admin: adminId, p_overrides: overrides, p_reset: reset, p_version: version }),
+    );
+    // Kalibrasyon kartın son eksik değerini sağlayıp kartı İLK kez tamamladıysa (yalnızca bir kez). Kalibrasyon ayrıntısı yok.
+    notifyAdmins(cardCreatedPush(playerId, r));
+  });
+}
+
+/** Oturumdaki adminin bildirim kategorileri (yalnızca kendi tercihleri; diğer adminin tercihleri değişmez). */
+export async function saveNotificationPrefs(input: unknown) {
+  return admin('Bildirim tercihleri kaydedildi.', async () => {
+    const adminId = await sessionAdmin();
+    const raw = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+    if (!CATEGORIES.every((c) => typeof raw[c] === 'boolean')) throw new UserError('Geçersiz tercih. Sayfayı yenileyip tekrar deneyin.');
+    const prefs = Object.fromEntries(CATEGORIES.map((c) => [c, raw[c]])) as Prefs; // yalnızca bilinen kategoriler yazılır
+    await rateLimit(`prefs:${adminId}`, 60, 600);
+    must(
+      await db()
+        .from('admin_notification_prefs')
+        .upsert({ admin_id: adminId, ...prefs, updated_at: new Date().toISOString() }, { onConflict: 'admin_id' }),
+    );
+  });
 }
 
 /**

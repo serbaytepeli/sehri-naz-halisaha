@@ -3,7 +3,13 @@ export const TZ = 'Europe/Istanbul';
 export type Team = 'BLUE' | 'ORANGE' | 'SUBSTITUTE' | 'UNAVAILABLE';
 export type Result = 'BLUE' | 'ORANGE' | 'DRAW';
 export type Status = 'SCHEDULED' | 'CANCELLED' | 'COMPLETED';
-export type RosterRow = { team: Team; player_id: number; players: { first_name: string; last_name: string } };
+/** Kart bilgisi (isteğe bağlı): kadroda mevki simgesi ve forma numarası için. Kartı olmayan oyuncuda null. */
+export type RosterCard = { primary_position: string | null; jersey_number: number | null };
+export type RosterRow = {
+  team: Team;
+  player_id: number;
+  players: { first_name: string; last_name: string; player_cards?: RosterCard | RosterCard[] | null };
+};
 
 /** 05XX..., 5XX..., +905XX..., 905XX... girişlerini 5XXXXXXXXX biçimine çevirir. */
 export function normalizePhone(input: string): string | null {
@@ -160,12 +166,22 @@ export function parseIdList(v: unknown): number[] | null {
 
 export const fullName = (p: { first_name: string; last_name: string }) => `${p.first_name} ${p.last_name}`;
 
-/** Takımdaki oyuncu adları, alfabetik. */
-export function teamNames(rows: RosterRow[], team: Team): string[] {
+export type RosterPlayer = { id: number; name: string; position: string | null; jersey: number | null };
+
+/** Takımdaki oyuncular (ad, kart varsa mevki ve forma no), Türkçe alfabetik. */
+export function teamPlayers(rows: RosterRow[], team: Team): RosterPlayer[] {
   return rows
     .filter((r) => r.team === team)
-    .map((r) => fullName(r.players))
-    .sort((a, b) => a.localeCompare(b, 'tr'));
+    .map((r) => {
+      const c = Array.isArray(r.players.player_cards) ? r.players.player_cards[0] : r.players.player_cards;
+      return { id: r.player_id, name: fullName(r.players), position: c?.primary_position ?? null, jersey: c?.jersey_number ?? null };
+    })
+    .sort((a, b) => a.name.localeCompare(b.name, 'tr') || a.id - b.id);
+}
+
+/** Takımdaki oyuncu adları, alfabetik; kalecilerin yanında 🧤 (WhatsApp mesajlarında da kullanılır). Puan yazılmaz. */
+export function teamNames(rows: RosterRow[], team: Team): string[] {
+  return teamPlayers(rows, team).map((p) => (p.position === 'GK' ? `${p.name} 🧤` : p.name));
 }
 
 export const teamCount = (m: { match_players: { team: Team }[] }, team: Team) => m.match_players.filter((r) => r.team === team).length;

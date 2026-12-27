@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import type { ReactNode } from 'react';
-import { formatDay, formatTime, formatWeekday, RESULT_TEXT, STATUS_TEXT, type Result, type Status } from '@/lib/utils';
+import { CardMeta } from '@/components/cards';
+import { formatDay, formatTime, formatWeekday, RESULT_TEXT, STATUS_TEXT, type Result, type RosterPlayer, type Status } from '@/lib/utils';
 
 /* ---------- İkonlar (satır içi SVG, harici bağımlılık yok) ---------- */
 
@@ -31,6 +32,13 @@ export const UserIcon = ({ className }: { className?: string }) => (
   <Svg className={className}>
     <circle cx="12" cy="8" r="4" />
     <path d="M4 21a8 8 0 0 1 16 0" />
+  </Svg>
+);
+
+export const UsersIcon = ({ className }: { className?: string }) => (
+  <Svg className={className}>
+    <circle cx="9" cy="8" r="3.5" />
+    <path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7m2.5 8.5a6.5 6.5 0 0 0-3-5.5" />
   </Svg>
 );
 
@@ -119,7 +127,8 @@ const TEAM_STYLE = {
   red: { box: 'border-red-200', head: 'bg-red-50 text-red-800' },
 };
 
-export function TeamList({ title, names, color, max }: { title: string; names: string[]; color: 'blue' | 'orange' | 'gray' | 'red'; max?: number }) {
+/** Takım listesi: oyuncu adı kart sayfasına bağlanır; kartı varsa mevki simgesi ve forma numarası yazılır (yer tutucu yok). */
+export function TeamList({ title, players, color, max }: { title: string; players: RosterPlayer[]; color: 'blue' | 'orange' | 'gray' | 'red'; max?: number }) {
   const style = TEAM_STYLE[color];
   return (
     <section className={`overflow-hidden rounded-2xl border-2 bg-white shadow-sm ${style.box}`}>
@@ -128,14 +137,19 @@ export function TeamList({ title, names, color, max }: { title: string; names: s
           {color !== 'red' && <Jersey color={color} className="size-5" />}
           {title}
         </span>
-        <span className="text-sm font-semibold tabular-nums">{max ? `${names.length}/${max}` : names.length}</span>
+        <span className="text-sm font-semibold tabular-nums">{max ? `${players.length}/${max}` : players.length}</span>
       </h2>
-      {names.length ? (
+      {players.length ? (
         <ol className="divide-y divide-gray-100">
-          {names.map((n, i) => (
-            <li key={i} className="flex items-center gap-3 px-4 py-2.5">
+          {players.map((p, i) => (
+            <li key={p.id} className="flex items-center gap-3 px-4 py-2.5">
               <span className="w-5 shrink-0 text-right text-sm tabular-nums text-gray-400">{i + 1}</span>
-              <span className="min-w-0 break-words">{n}</span>
+              <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2">
+                <Link href={`/oyuncular/${p.id}`} className="min-w-0 break-words underline-offset-2 hover:underline">
+                  {p.name}
+                </Link>
+                <CardMeta position={p.position} jersey={p.jersey} />
+              </span>
             </li>
           ))}
         </ol>

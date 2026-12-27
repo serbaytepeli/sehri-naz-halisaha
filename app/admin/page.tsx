@@ -4,6 +4,7 @@ import {
   createMatch,
   pushStatus,
   removePushSubscription,
+  saveNotificationPrefs,
   savePushSubscription,
   saveRoster,
   sendTestPush,
@@ -14,18 +15,19 @@ import {
   updateMatchDate,
 } from '@/app/actions';
 import { Form, MatchTools } from '@/components/client';
-import { PushSettings } from '@/components/push';
+import { NotificationPrefs, PushSettings } from '@/components/push';
 import { ResultText, StatusBadge } from '@/components/ui';
 import { db, must } from '@/lib/db';
 import { getPushConfig } from '@/lib/notify';
-import { getCopySource, getMatch } from '@/lib/queries';
+import { getCopySource, getMatch, getNotificationPrefs } from '@/lib/queries';
 import { getViewer } from '@/lib/session';
 import { formatDate, formatDay, formatTime, fromLocalInput, fullName, hasStarted, nextWednesday, toLocalInput, type Result, type Status, type Team } from '@/lib/utils';
 
 type Player = { id: number; first_name: string; last_name: string; is_active: boolean };
 
 export default async function AdminPage({ searchParams }: PageProps<'/admin'>) {
-  if (!(await getViewer()).admin) return <AdminLogin />;
+  const viewer = await getViewer();
+  if (!viewer.admin || !viewer.adminId) return <AdminLogin />;
 
   const selectedId = Number((await searchParams).mac);
   const [matches, players, selected]: [{ id: number; match_date: string; status: Status; result: Result | null }[], Player[], Awaited<ReturnType<typeof getMatch>>] =
@@ -34,6 +36,7 @@ export default async function AdminPage({ searchParams }: PageProps<'/admin'>) {
       db().from('players').select('id, first_name, last_name, is_active').then(must),
       selectedId ? getMatch(selectedId) : null,
     ]);
+  const prefs = await getNotificationPrefs(viewer.adminId);
   players.sort((a, b) => fullName(a).localeCompare(fullName(b), 'tr'));
   // Varsayılan: maçı olmayan ilk çarşamba 22.00 (tek tuşla yeni maç).
   const taken = new Set(matches.map((m) => toLocalInput(new Date(m.match_date))));
@@ -44,6 +47,13 @@ export default async function AdminPage({ searchParams }: PageProps<'/admin'>) {
   return (
     <>
       <h1 className="section-title text-xl">Yönetim Paneli</h1>
+      <Link href="/admin/oyuncular" className="card-link flex items-center justify-between gap-2">
+        <span>
+          <span className="block font-bold">Oyuncu Kartları ve Kalibrasyon</span>
+          <span className="block text-sm text-gray-600">Kartları görüntüle, beceri değerlerini kalibre et.</span>
+        </span>
+        <span aria-hidden="true" className="text-gray-400">›</span>
+      </Link>
 
       <section className="card space-y-3">
         <h2 className="font-bold">Yeni Maç Oluştur</h2>
@@ -136,6 +146,7 @@ export default async function AdminPage({ searchParams }: PageProps<'/admin'>) {
         status={pushStatus}
         test={sendTestPush}
       />
+      <NotificationPrefs initial={prefs} save={saveNotificationPrefs} />
     </>
   );
 }
