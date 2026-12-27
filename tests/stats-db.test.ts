@@ -184,11 +184,11 @@ test('admin düzeltmesi: eksik istatistik girme, tek alan düzeltme, kısmi düz
   assert.deepEqual([oq.submitted, oq.goals, oq.assists, oq.goals_locked, oq.assists_locked], [true, 2, 0, true, true]);
   // Oyuncu değeri olmayan alanın düzeltmesi kaldırılamaz (kayıt yarım kalmaz); sıfırlama yapılabilir.
   await assert.rejects(correct(db, m, q, a, null, 0, 1), /düzeltme kaldırılamaz/);
-  // Sıfırlama: kayıt silinir; oyuncu "girilmedi" görünür ve yeniden girebilir.
-  assert.deepEqual(await correct(db, m, q, a, null, null, 1, true), { changed: true, version: 0 });
+  // Sıfırlama: değerler boşaltılır, sürüm artar (satır silinmez); oyuncu "girilmedi" görünür ve güncel sürümle yeniden girebilir.
+  assert.deepEqual(await correct(db, m, q, a, null, null, 1, true), { changed: true, version: 2 });
   assert.deepEqual((await editor(db, q, m))[0].submitted, false);
   assert.deepEqual((await pub(db, m)).map((r) => r.player_id), [p]);
-  assert.equal((await save(db, m, q, 1, 1, 0)).created, true);
+  assert.deepEqual(await save(db, m, q, 1, 1, 2), { changed: true, created: true, version: 3 });
   // Kadroda olmayan oyuncu düzeltilemez; geçersiz değer reddedilir.
   const [outsider] = await db.players(1);
   await assert.rejects(correct(db, m, outsider, a, 1, 1, 0), /Mavi veya Turuncu takımda oynamadı/);
@@ -311,4 +311,167 @@ test('regresyon: istatistikler genel klasmanı, maç sonuçlarını ve kart puan
   await save(db, m, ids[0], 30, 30, 0);
   await correct(db, m, ids[1], a, 5, 5, 0);
   assert.deepEqual(await snap(), before);
+});
+
+// ---------- Sıfırlama + yeniden oluşturma: sürüm asla yeniden kullanılmaz (ABA koruması) ----------
+
+const effective = (db: Db, m: number, p: number) =>
+  db.one<{ r: string | null }>(
+    "select (select goals || '/' || assists from match_stats_public where match_id = $1 and player_id = $2) as r",
+    [m, p],
+  ).then((x) => x.r);
+
+test('ABA 1: oluştur → sıfırla → yeniden oluştur; sıfırlamadan önce açılmış oyuncu ekranı yeni değerleri ezemez', async () => {
+  const db = await setup();
+  const ids = await db.players(14);
+  const m = await completed(db, ids);
+  const a = await db.admin('admin');
+  const p = ids[0];
+  assert.deepEqual(await save(db, m, p, 3, 2, 0), { changed: true, created: true, version: 1 }); // eski ekran: sürüm 1
+  assert.deepEqual(await correct(db, m, p, a, null, null, 1, true), { changed: true, version: 2 }); // sıfırla
+  const r = await raw(db, m, p);
+  assert.deepEqual([r.player_goals, r.player_assists, r.admin_goals, r.admin_assists, r.version], [null, null, null, null, 2]);
+  // Sıfırlanmış kayıt eski sürümle (1) veya "hiç kayıt yok" sürümüyle (0) yazılamaz.
+  await assert.rejects(save(db, m, p, 3, 2, 1), STALE);
+  await assert.rejects(save(db, m, p, 7, 7, 0), STALE);
+  // Başka cihaz güncel ekranla yeniden oluşturur: sürüm 3 (1'e dönmez).
+  const fresh = (await editor(db, p, m))[0];
+  assert.deepEqual([fresh.submitted, fresh.version], [false, 2]);
+  assert.deepEqual(await save(db, m, p, 5, 4, fresh.version), { changed: true, created: true, version: 3 });
+  // Sıfırlamadan önce açılmış ekran (sürüm 1) farklı değerlerle: reddedilir, yeni değerler korunur.
+  await assert.rejects(save(db, m, p, 3, 2, 1), STALE);
+  await assert.rejects(save(db, m, p, 0, 0, 0), STALE);
+  assert.equal(await effective(db, m, p), '5/4');
+  assert.equal((await raw(db, m, p)).version, 3);
+});
+
+test('ABA 2: oluştur → sıfırla → yeniden oluştur; eski admin ekranı (düzeltme veya sıfırlama) yeni değerleri ezemez', async () => {
+  const db = await setup();
+  const ids = await db.players(14);
+  const m = await completed(db, ids);
+  const a = await db.admin('admin');
+  const b = await db.admin('admin2');
+  const p = ids[0];
+  await save(db, m, p, 3, 2, 0); // v1 — iki admin ekranı da v1 ile açık
+  await correct(db, m, p, a, null, null, 1, true); // admin A sıfırlar → v2
+  await save(db, m, p, 6, 1, 2); // oyuncu yeniden girer → v3
+  await assert.rejects(correct(db, m, p, b, 1, null, 1), STALE, 'eski düzeltme');
+  await assert.rejects(correct(db, m, p, b, null, null, 1, true), STALE, 'eski sıfırlama yeniden girilen kaydı silemez');
+  await assert.rejects(correct(db, m, p, b, 2, 2, 0), STALE, '"kayıt yok" ekranı');
+  assert.equal(await effective(db, m, p), '6/1');
+  // Admin, sıfırlanmış kayda (kayıt yokmuş gibi) iki değeri birlikte girer; eski ekran bunu da ezemez.
+  await correct(db, m, ids[1], a, null, null, 0, true); // kayıt yok: değişiklik yok
+  await save(db, m, ids[1], 1, 1, 0); // v1
+  await correct(db, m, ids[1], a, null, null, 1, true); // v2
+  await assert.rejects(correct(db, m, ids[1], b, 4, null, 2), /gol ve asist birlikte girilmelidir/);
+  assert.deepEqual(await correct(db, m, ids[1], b, 4, 0, 2), { changed: true, version: 3 });
+  await assert.rejects(correct(db, m, ids[1], a, 9, 9, 1), STALE);
+  // Oyuncunun eski ekranı: iki alan da kilitli olduğundan değiştirebileceği bir şey yok → değişiklik yapılmaz.
+  assert.deepEqual(await save(db, m, ids[1], 9, 9, 1), { changed: false, created: false, version: 3 });
+  assert.equal(await effective(db, m, ids[1]), '4/0');
+  const own = (await editor(db, ids[1], m))[0];
+  assert.deepEqual([own.submitted, own.goals_locked, own.assists_locked, own.version], [true, true, true, 3]);
+});
+
+test('ABA 3: tekrarlanan sıfırlama: zaten sıfırlanmış kayıt değişmez (eski sürümle bile); sürüm yalnızca gerçek değişiklikte artar', async () => {
+  const db = await setup();
+  const ids = await db.players(14);
+  const m = await completed(db, ids);
+  const a = await db.admin('admin');
+  const b = await db.admin('admin2');
+  const p = ids[0];
+  await save(db, m, p, 2, 2, 0); // v1
+  assert.deepEqual(await correct(db, m, p, a, null, null, 1, true), { changed: true, version: 2 });
+  // İki admin aynı anda (ikisi de v1 ekranıyla) sıfırlar; ikincisi ve tekrarlar değişiklik yapmaz, hata da vermez.
+  assert.deepEqual(await correct(db, m, p, b, null, null, 1, true), { changed: false, version: 2 });
+  assert.deepEqual(await correct(db, m, p, a, null, null, 2, true), { changed: false, version: 2 });
+  assert.deepEqual(await correct(db, m, p, a, null, null, 0, true), { changed: false, version: 2 });
+  assert.equal((await raw(db, m, p)).version, 2);
+  assert.equal(Number((await raw(db, m, p)).admin_by), a, 'son gerçek sıfırlamayı yapan admin (özel)');
+  // Sıfırla → gir → sıfırla döngüsünde sürüm hep artar (1, 2, 3, 4, ...): hiçbir sürüm yeniden kullanılmaz.
+  const seen = [1, 2];
+  for (let i = 0; i < 3; i++) {
+    const v = (await editor(db, p, m))[0].version;
+    seen.push((await save(db, m, p, i, i, v)).version);
+    seen.push((await correct(db, m, p, a, null, null, seen.at(-1)!, true)).version);
+  }
+  assert.deepEqual(seen, [1, 2, 3, 4, 5, 6, 7, 8]);
+  assert.equal(Number((await db.one<{ c: number }>('select count(*) as c from player_match_stats')).c), 1, 'tek satır');
+  // Yarım sıfırlama mümkün değil (tablo kısıtı).
+  await assert.rejects(db.pg.query('update player_match_stats set player_assists = 1 where match_id = $1 and player_id = $2', [m, p]), /check constraint/);
+});
+
+test('ABA 4: aynı anda sıfırlama ve oyuncu kaydı (aynı sürümü okumuş): hangisi önce kilitlerse o geçer, diğeri reddedilir', async () => {
+  const db = await setup();
+  const ids = await db.players(14);
+  const m = await completed(db, ids);
+  const a = await db.admin('admin');
+  const [p, q] = ids;
+  // Sıra 1: sıfırlama önce, oyuncunun kaydı (v1) sonra → oyuncu reddedilir, kayıt sıfırlanmış kalır.
+  await save(db, m, p, 3, 3, 0);
+  await correct(db, m, p, a, null, null, 1, true);
+  await assert.rejects(save(db, m, p, 4, 3, 1), STALE);
+  assert.equal(await effective(db, m, p), null);
+  assert.equal((await editor(db, p, m))[0].submitted, false);
+  // Sıra 2: oyuncu önce (v1 → v2), sıfırlama (v1) sonra → sıfırlama reddedilir, oyuncunun yeni değeri korunur.
+  await save(db, m, q, 3, 3, 0);
+  await save(db, m, q, 4, 3, 1);
+  await assert.rejects(correct(db, m, q, a, null, null, 1, true), STALE);
+  assert.equal(await effective(db, m, q), '4/3');
+  // İlk kayıt yarışı (kayıt yokken iki cihaz, sürüm 0): ilki oluşturur, farklı değerli ikincisi reddedilir.
+  await save(db, m, ids[2], 1, 0, 0);
+  await assert.rejects(save(db, m, ids[2], 2, 0, 0), STALE);
+  assert.equal(await effective(db, m, ids[2]), '1/0');
+});
+
+test('ABA 5: sıfırlamadan sonra açıkça 0/0 girilir: "girildi" sayılır (girilmedi ile karışmaz)', async () => {
+  const db = await setup();
+  const ids = await db.players(14);
+  const m = await completed(db, ids);
+  const a = await db.admin('admin');
+  const p = ids[0];
+  await save(db, m, p, 4, 1, 0);
+  await correct(db, m, p, a, 2, null, 1); // gol düzeltmesi (v2)
+  await correct(db, m, p, a, null, null, 2, true); // sıfırla (v3): düzeltme de kalkar
+  assert.deepEqual(await totals(db, p), { played: 1, goals: 0, assists: 0, submitted: 0 });
+  let own = (await editor(db, p, m))[0];
+  assert.deepEqual([own.submitted, own.goals, own.assists, own.goals_locked, own.version], [false, null, null, false, 3]);
+  assert.deepEqual(await save(db, m, p, 0, 0, 3), { changed: true, created: true, version: 4 });
+  own = (await editor(db, p, m))[0];
+  assert.deepEqual([own.submitted, own.goals, own.assists, own.goals_locked], [true, 0, 0, false]);
+  assert.deepEqual(await totals(db, p), { played: 1, goals: 0, assists: 0, submitted: 1 });
+  assert.deepEqual(await pub(db, m), [{ player_id: p, goals: 0, assists: 0 }]);
+  // Aynı 0/0'ın tekrarı değişiklik yapmaz.
+  assert.deepEqual(await save(db, m, p, 0, 0, 4), { changed: false, created: false, version: 4 });
+});
+
+test('ABA 6: sıfırlama ve yeniden oluşturmadan sonra krallık, kart ve giriş sayıları doğru', async () => {
+  const db = await setup();
+  const ids = await db.players(14);
+  const a = await db.admin('admin');
+  const m1 = await completed(db, ids, 'BLUE', 14);
+  const m2 = await completed(db, ids, 'ORANGE', 7);
+  const p = ids[0];
+  await save(db, m1, p, 3, 1, 0);
+  await save(db, m2, p, 2, 2, 0);
+  await save(db, m2, ids[1], 1, 0, 0);
+  assert.deepEqual(await totals(db, p), { played: 2, goals: 5, assists: 3, submitted: 2 });
+  // m2 sıfırlanır: toplamlardan ve giriş sayısından düşer (satır kalsa da).
+  await correct(db, m2, p, a, null, null, 1, true);
+  assert.deepEqual(await totals(db, p), { played: 2, goals: 3, assists: 1, submitted: 1 });
+  assert.deepEqual((await pub(db, m2)).map((r) => r.player_id), [ids[1]], 'maç sayfası: sıfırlanan oyuncu yok');
+  const adm = (await db.one<{ r: { player_id: number; player_goals: number | null; admin_goals: number | null; version: number }[] }>('select match_stats_admin($1) as r', [m2])).r;
+  const row = adm.find((r) => r.player_id === p)!;
+  assert.deepEqual([row.player_goals, row.admin_goals, row.version], [null, null, 2], 'admin ekranı: girilmedi, güncel sürüm');
+  assert.equal(adm.filter((r) => r.player_goals !== null || r.admin_goals !== null).length, 1, 'admin: giren oyuncu sayısı 1');
+  // Yeniden oluşturma: yalnızca yeni değerler sayılır (eski değer geri gelmez, mükerrer sayım yok).
+  await save(db, m2, p, 1, 0, 2);
+  assert.deepEqual(await totals(db, p), { played: 2, goals: 4, assists: 1, submitted: 2 });
+  // Sıfırlanmış ve kayıtsız oyuncular krallıkta yer almaz: toplamı > 0 olanlar.
+  await correct(db, m2, ids[1], a, null, null, 1, true);
+  const scorers = await db.rows<{ id: number; goals: number }>('select id, goals from player_goal_stats where goals > 0 order by goals desc');
+  assert.deepEqual(scorers.map((r) => [Number(r.id), r.goals]), [[p, 4]]);
+  assert.deepEqual(await totals(db, ids[1]), { played: 2, goals: 0, assists: 0, submitted: 0 });
+  // Genel Klasman etkilenmez.
+  assert.equal((await db.one<{ played: number }>('select played from player_stats where id = $1', [p])).played, 2);
 });

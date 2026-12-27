@@ -90,7 +90,7 @@ test('admin düzeltmesi: admin() kapısı, admin kimliği oturumdan, hız sını
   assert.match(body, /rateLimit\(`stats-admin:\$\{adminId\}`, 120, 600\)/);
   assert.match(body, /p_admin: adminId/);
   const ui = read('components/match-stats.tsx');
-  assert.match(ui, /confirm=\{`\$\{name\} adlı oyuncunun bu maçtaki gol ve asist kaydı tamamen silinecek\./);
+  assert.match(ui, /confirm=\{`\$\{name\} adlı oyuncunun bu maçtaki gol ve asist kaydı sıfırlanacak \(girilmedi görünecek\)\./);
 });
 
 test('görünürlük: herkese açık sayfalar yalnızca etkin değerleri okur; düzeltme bilgisi yalnızca admin sayfasında', () => {

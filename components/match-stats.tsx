@@ -89,7 +89,7 @@ export function GoalStats({ played, goals }: { played: number; goals: { goals: n
  * düzeltmesi (boş = düzeltme yok, oyuncu düzenleyebilir; sayı = kilitli). Eksik istatistik admin tarafından girilebilir.
  */
 export function AdminStats({ matchId, rows }: { matchId: number; rows: AdminStatsRow[] }) {
-  const submitted = rows.filter((r) => r.version > 0).length;
+  const submitted = rows.filter((r) => effectiveStat(r.player_goals, r.admin_goals) !== null).length;
   return (
     <section id="istatistikler" className="scroll-mt-28 space-y-2" aria-labelledby="istatistik-baslik">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -120,7 +120,7 @@ export function AdminStats({ matchId, rows }: { matchId: number; rows: AdminStat
 function AdminStatsRowView({ matchId, row: r }: { matchId: number; row: AdminStatsRow }) {
   const g = effectiveStat(r.player_goals, r.admin_goals);
   const a = effectiveStat(r.player_assists, r.admin_assists);
-  const missing = r.version === 0;
+  const missing = g === null; // kayıt yok veya sıfırlanmış
   const name = fullName(r);
   return (
     <li>
@@ -153,7 +153,7 @@ function AdminStatsRowView({ matchId, row: r }: { matchId: number; row: AdminSta
           </Form>
           <Form
             action={correctMatchStats}
-            confirm={`${name} adlı oyuncunun bu maçtaki gol ve asist kaydı tamamen silinecek. Oyuncu tekrar girebilir. Emin misiniz?`}
+            confirm={`${name} adlı oyuncunun bu maçtaki gol ve asist kaydı sıfırlanacak (girilmedi görünecek). Oyuncu tekrar girebilir. Emin misiniz?`}
           >
             <input type="hidden" name="id" value={matchId} />
             <input type="hidden" name="player" value={r.player_id} />

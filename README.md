@@ -272,8 +272,8 @@ Bu migration yalnızca **ekler**: yeni bir tablo, iki görünüm ve altı fonksi
 
 | Nesne | Açıklama |
 | --- | --- |
-| `player_match_stats` (tablo) | Maç + oyuncu başına **tek** kayıt (birincil anahtar `match_id, player_id`). Oyuncunun girdiği `player_goals`/`player_assists` ve admin düzeltmesi `admin_goals`/`admin_assists` **ayrı** sütunlarda; özel `admin_by` (→ `admins`, admin silinirse boşalır), `admin_at`; iyimser kilit `version`; `created_at`, `updated_at`. Maç veya oyuncu silinirse kayıt da silinir. Kısıtlar: her değer 0–30; etkin gol ve etkin asist birlikte vardır (yarım kayıt yok). İndeks: `player_id`. |
-| `match_stats_public` (görünüm) | Herkese açık sayfalar için: `match_id, player_id, goals, assists` — yalnızca **etkin** değerler (`admin ?? oyuncu`) ve yalnızca şu anda uygun (tamamlanmış maç + Mavi/Turuncu) kayıtlar. Asıl değer, admin kimliği ve zaman yok. |
+| `player_match_stats` (tablo) | Maç + oyuncu başına **tek** kayıt (birincil anahtar `match_id, player_id`). Oyuncunun girdiği `player_goals`/`player_assists` ve admin düzeltmesi `admin_goals`/`admin_assists` **ayrı** sütunlarda; özel `admin_by` (→ `admins`, admin silinirse boşalır), `admin_at`; iyimser kilit `version`; `created_at`, `updated_at`. Maç veya oyuncu silinirse kayıt da silinir. Kısıtlar: her değer 0–30; etkin gol ve etkin asist ya ikisi birden dolu (girildi) ya ikisi birden boş (sıfırlandı) — yarım kayıt yok. Admin sıfırlaması satırı **silmez**, değerleri boşaltıp sürümü artırır: sürüm numarası maç + oyuncu için asla yeniden kullanılmaz (eski ekran, sıfırlama ve yeniden girişten sonra veriyi ezemez). İndeks: `player_id`. |
+| `match_stats_public` (görünüm) | Herkese açık sayfalar için: `match_id, player_id, goals, assists` — yalnızca **etkin** değerler (`admin ?? oyuncu`) ve yalnızca şu anda uygun (tamamlanmış maç + Mavi/Turuncu) ve değeri olan (sıfırlanmamış) kayıtlar. Asıl değer, admin kimliği ve zaman yok. |
 | `player_goal_stats` (görünüm) | Oyuncu başına `played` (aynen `player_stats`), `goals`, `assists`, `submitted` (istatistik girilen uygun maç sayısı). |
 | `stats_max()`, `stats_eligible(maç, oyuncu)` | Üst sınır (30) ve uygunluk kuralı (tek yerde). |
 | `save_match_stats(...)` | Oyuncunun kendi kaydı (ekleme/güncelleme, kilitli alanlara dokunmaz). |
@@ -326,6 +326,8 @@ Adımlar:
        or has_function_privilege('authenticated', 'correct_match_stats(bigint, bigint, bigint, integer, integer, boolean, bigint)', 'execute')
        or has_function_privilege('anon', 'player_match_stats_editor(bigint, bigint)', 'execute')
        or has_function_privilege('authenticated', 'match_stats_admin(bigint)', 'execute') as anon_fonksiyon,              -- false
+     exists (select 1 from pg_constraint where conrelid = 'player_match_stats'::regclass and contype = 'c'
+               and pg_get_constraintdef(oid) like '%IS NULL) = (COALESCE(admin_assists, player_assists) IS NULL)%') as sifirlama_kisiti, -- true
      (select count(*) from player_match_stats) as istatistik_kaydi,                                                          -- 0
      (select count(*) from player_goal_stats) = (select count(*) from player_stats) as oyuncu_sayisi_ayni,                  -- true
      (select count(*) from player_goal_stats where goals <> 0 or assists <> 0 or submitted <> 0) as sifir_olmayan;          -- 0
@@ -953,7 +955,7 @@ Bölüm 6.5: önce `0006_player_cards.sql`, sonra `0007_notification_events.sql`
 - Gol ve asist **0–30** arası tam sayı (üst sınır `stats_max()` ve `lib/stats.ts` → `STAT_MAX`; değiştirmek için ikisi ve tablo kısıtları birlikte güncellenmelidir). Negatif, ondalık, metin, boş ve sınır dışı değerler istemcide, sunucuda ve veritabanı kısıtıyla reddedilir: "Gol ve asist 0 ile 30 arasında tam sayı olmalıdır."
 - **"Girilmedi" ≠ "0 girildi":** kayıt yalnızca oyuncu (veya admin) kaydettiğinde oluşur. 0/0 kaydı "Kaydedildi" sayılır; kaydı olmayan maç "İstatistik Gir" görünür.
 - Aynı değerlerin tekrar gönderimi (çift tıklama) değişiklik yapmaz; maç + oyuncu başına tek kayıt (birincil anahtar).
-- Eşzamanlı düzenleme: her kayıt bir `version` taşır. Eski ekrandan gelen farklı değerler reddedilir: "Maç istatistiklerin başka bir işlemle güncellendi. Sayfayı yenileyip tekrar dene." Hiçbir değer sessizce ezilmez.
+- Eşzamanlı düzenleme: her kayıt bir `version` taşır; sürüm yalnızca artar, sıfırlamada da sıfırlanmaz (yeniden kullanılmaz). Eski ekrandan gelen farklı değerler reddedilir: "Maç istatistiklerin başka bir işlemle güncellendi. Sayfayı yenileyip tekrar dene." Hiçbir değer sessizce ezilmez.
 
 ### 19.4. Admin düzeltmeleri
 
@@ -963,7 +965,7 @@ Yönetim → tamamlanan maç → **Oyuncu İstatistikleri** (Oyuncu / Gol / Asis
 - Bir satırı açınca oyuncunun girdiği değer ve **Gol düzeltmesi** / **Asist düzeltmesi** alanları. Düzeltme gol veya asist için **ayrı ayrı** yapılabilir; düzeltilen alan oyuncu için **kilitlenir** (salt okunur, açıklamasız ve nötr gösterilir), diğer alanı oyuncu düzenleyebilir.
 - Hiç girmemiş oyuncu için admin iki değeri birlikte girer (ikisi de kilitlenir).
 - Düzeltmeyi kaldırmak: alanı boşaltıp **Kaydet** → oyuncunun kendi değeri yeniden geçerli olur. (Oyuncunun hiç girmediği değerin düzeltmesi kaldırılamaz; bunun yerine sıfırlama.)
-- **İstatistiği Sıfırla** (onay ister): kayıt tamamen silinir; oyuncu "girilmedi" görünür ve yeniden girebilir.
+- **İstatistiği Sıfırla** (onay ister): oyuncunun ve adminin değerleri boşaltılır (düzeltmeler de kalkar); kayıt "girilmedi" görünür, hiçbir toplama, krallığa, kart ortalamasına ve giriş sayısına girmez; oyuncu yeniden girebilir. Satır silinmez ve sürümü artar, böylece sıfırlamadan önce açılmış (oyuncu veya admin) bir ekran, sıfırlamadan ve yeniden girişten sonra eski sürümüyle hiçbir şeyi değiştiremez. Zaten sıfırlanmış kaydı tekrar sıfırlamak (ör. iki admin aynı anda) değişiklik yapmaz.
 - Oyuncu değeri ile admin değeri ayrı saklanır: **etkin değer = admin değeri varsa o, yoksa oyuncu değeri**. Admin kimliği ve zamanı veritabanında özel olarak tutulur; herkese açık sayfalarda, oyuncunun kendi ekranında ve görünümlerde yer almaz. Geçmiş (log) tutulmaz.
 - Yetki: yalnızca etkin admin oturumu (`admin()` kapısı, her istekte admins tablosundan aktiflik kontrolü). Admin kimliği oturumdan gelir. Hız sınırı: oyuncu başına 10 dakikada 60 kayıt, admin başına 10 dakikada 120 düzeltme.
 - İstatistik girişi ve düzeltmeleri **push bildirimi üretmez**; mevcut bildirimler ve tercihler aynen çalışır.
@@ -1039,6 +1041,7 @@ Yönetim → tamamlanan maç → **Oyuncu İstatistikleri** (Oyuncu / Gol / Asis
 
 - Değerler oyuncuların beyanıdır; doğruluğu adminlerin düzeltmesine bağlıdır. Resmî skor, MVP oylaması, sezonlar ve otomatik beceri ayarı yoktur.
 - Tamamlanmış bir maçın tarihi admin tarafından ileri bir tarihe taşınırsa maç (Genel Klasman ile aynı şekilde) tamamlanmış ve uygun sayılmaya devam eder.
-- Düzeltme geçmişi tutulmaz; yalnızca son düzeltmeyi yapan admin ve zamanı saklanır (yalnızca veritabanında).
+- Düzeltme geçmişi tutulmaz; yalnızca son düzeltmeyi veya sıfırlamayı yapan admin ve zamanı saklanır (yalnızca veritabanında).
+- Sıfırlanan kayıt satır olarak kalır (değerleri boş); bu, sürüm numarasının yeniden kullanılmasını önlemek içindir ve hiçbir sayıma girmez.
 - Hatırlatma yalnızca uygulama içindedir (Hesabım); oyunculara push bildirimi gönderilmez.
 - Krallık, gol veya asisti en az 1 olan oyuncuları listeler; pasif oyuncular da (Genel Klasman ile aynı şekilde) listelenebilir.

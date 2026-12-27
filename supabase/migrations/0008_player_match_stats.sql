@@ -4,10 +4,13 @@
 -- (sıfır değerli) kayıt oluşturmaz. Şu an yayında olan uygulama sürümü (PR #9) bu migration'dan sonra aynen çalışır.
 -- Uygulamanın yeni sürümü yayınlanmadan ÖNCE çalıştırılmalıdır.
 
--- 1) Maç başına oyuncu istatistiği. Kayıt yoksa = istatistik girilmedi (0 gol 0 asist girilmesinden farklıdır).
+-- 1) Maç başına oyuncu istatistiği. Kayıt yoksa VEYA kaydın etkin değerleri boşsa (admin sıfırlaması) = istatistik
+--    girilmedi (0 gol 0 asist girilmesinden farklıdır).
 --    player_*: oyuncunun girdiği değer. admin_*: isteğe bağlı admin düzeltmesi (varsa etkin değer odur; oyuncu bu alanı
 --    değiştiremez). admin_by/admin_at: son admin işleminin özel kaydı (yalnızca admin ekranı okur).
---    version: iyimser kilit; her değişiklikte 1 artar, eski ekran yeni veriyi ezemez.
+--    version: iyimser kilit; her değişiklikte 1 artar, eski ekran yeni veriyi ezemez. Sıfırlama satırı SİLMEZ: değerleri
+--    boşaltır ve sürümü artırır. Böylece sürüm numarası maç + oyuncu için asla yeniden kullanılmaz (ABA yok): sıfırlamadan
+--    önce açılmış bir ekran, sıfırlamadan sonra yeniden girilen değerleri eski sürümüyle ezemez.
 --    Üst sınır 30 (maç başına alan başına): stats_max() ve aşağıdaki kısıtlar; uygulamadaki STAT_MAX ile aynı olmalıdır.
 --    Kayıt maç kadrosuna bağlı DEĞİLDİR: kadro düzeltmesinde silinmez, yalnızca uygunluk (tamamlanmış maç + Mavi/Turuncu)
 --    sağlanmadığı sürece hiçbir toplama girmez; oyuncu tekrar takıma alınırsa yeniden sayılır. Başka oyuncuya aktarılmaz.
@@ -24,8 +27,9 @@ create table if not exists player_match_stats (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   primary key (match_id, player_id),
-  -- Her kayıt eksiksizdir: etkin gol ve etkin asist her zaman dolu (yarım kayıt yok).
-  check (coalesce(admin_goals, player_goals) is not null and coalesce(admin_assists, player_assists) is not null)
+  -- Yarım kayıt yok: etkin gol ve etkin asist ya ikisi birden dolu (girildi) ya ikisi birden boş (sıfırlandı; bu durumda
+  -- dört değer de boştur).
+  check ((coalesce(admin_goals, player_goals) is null) = (coalesce(admin_assists, player_assists) is null))
 );
 create index if not exists player_match_stats_player_idx on player_match_stats (player_id);
 
@@ -47,8 +51,8 @@ create or replace function stats_eligible(p_match bigint, p_player bigint) retur
   )
 $$;
 
--- 4) Herkese açık ETKİN istatistikler: yalnızca şu anda uygun olan kayıtlar (kadrodan çıkarılan oyuncunun veya
---    tamamlanmış durumda olmayan maçın kaydı görünmez ama silinmez). Oyuncunun düzeltilmiş asıl değeri, admin değeri,
+-- 4) Herkese açık ETKİN istatistikler: yalnızca şu anda uygun olan, değeri olan kayıtlar (kadrodan çıkarılan oyuncunun,
+--    tamamlanmış durumda olmayan maçın veya sıfırlanmış kayıt görünmez ama silinmez; toplamlara ve sayılara girmez). Oyuncunun düzeltilmiş asıl değeri, admin değeri,
 --    kim/ne zaman bilgisi bu görünümde YOKTUR.
 create or replace view match_stats_public with (security_invoker = true) as
 select s.match_id, s.player_id,
@@ -56,7 +60,8 @@ select s.match_id, s.player_id,
        coalesce(s.admin_assists, s.player_assists)::int as assists
 from player_match_stats s
 join matches m on m.id = s.match_id and m.status = 'COMPLETED' and m.result is not null
-join match_players mp on mp.match_id = s.match_id and mp.player_id = s.player_id and mp.team in ('BLUE', 'ORANGE');
+join match_players mp on mp.match_id = s.match_id and mp.player_id = s.player_id and mp.team in ('BLUE', 'ORANGE')
+where coalesce(s.admin_goals, s.player_goals) is not null;
 
 -- 5) Oyuncu başına toplamlar (gol ve asist krallığı, oyuncu kartı). played: player_stats ile AYNI (değişmeden kullanılır).
 --    submitted: istatistik girilmiş uygun maç sayısı. Girilmemiş maçlar için sıfır kayıt oluşturulmaz.
@@ -78,7 +83,7 @@ grant select on match_stats_public, player_goal_stats to service_role;
 --    - Maç satırı paylaşımlı kilitlenir: kadro/sonuç değişikliğiyle aynı anda uygunluk tutarlı kontrol edilir.
 --    - Admin düzeltmesi olan alan değişmez (kilitli); diğer alan değişir.
 --    - Değerler zaten aynıysa (ör. çift tıklama) hiçbir şey değişmez ve başarı döner (sürüm artmaz).
---    - Aksi halde sürüm eşleşmelidir (yeni kayıt için 0).
+--    - Aksi halde sürüm eşleşmelidir (hiç kaydı olmayan maç için 0; sıfırlanmış kayıt için o kaydın güncel sürümü).
 --    Dönüş: changed, created, version.
 create or replace function save_match_stats(p_match bigint, p_player bigint, p_goals int, p_assists int, p_version bigint)
 returns jsonb language plpgsql as $$
@@ -105,7 +110,7 @@ begin
     end if;
     return jsonb_build_object('changed', true, 'created', true, 'version', 1);
   end if;
-  -- Kilitli alanlar hesaba katılmadan, değişecek bir şey yoksa: aynı değerlerin tekrar kaydı (ör. çift gönderim).
+  -- Kilitli alanlar hesaba katılmadan, değişecek bir şey yoksa (sıfırlanmış kayıtta değerler boş olduğu için hep değişir): aynı değerlerin tekrar kaydı (ör. çift gönderim).
   if (v_row.admin_goals is not null or v_row.player_goals is not distinct from p_goals)
      and (v_row.admin_assists is not null or v_row.player_assists is not distinct from p_assists) then
     return jsonb_build_object('changed', false, 'created', false, 'version', v_row.version);
@@ -118,12 +123,14 @@ begin
     player_assists = case when admin_assists is null then p_assists else player_assists end,
     version = version + 1, updated_at = now()
   where match_id = p_match and player_id = p_player;
-  return jsonb_build_object('changed', true, 'created', false, 'version', v_row.version + 1);
+  return jsonb_build_object('changed', true, 'created', v_row.player_goals is null and v_row.admin_goals is null, 'version', v_row.version + 1);
 end $$;
 
 -- 7) Admin düzeltmesi: gol ve asist için admin değeri (null = düzeltme yok / kaldır), tek işlemde (atomik).
 --    Eksik istatistik: kayıt yoksa admin oyuncu adına iki değeri birlikte girer (değerler kilitli olur).
---    p_reset: oyuncunun bu maçtaki istatistik kaydını tamamen siler (oyuncu tekrar girebilir). Uygulama onay ister.
+--    p_reset: oyuncunun bu maçtaki gol/asist değerlerini (oyuncu ve admin) boşaltır, sürümü artırır; satır silinmez
+--    (sürüm yeniden kullanılmaz). Kayıt "girilmedi" olur ve hiçbir toplama girmez; oyuncu tekrar girebilir. Zaten
+--    sıfırlanmış kaydı tekrar sıfırlamak değişiklik yapmaz (eski sürümle bile). Uygulama onay ister.
 --    Düzeltmesi kaldırılan alanda oyuncunun değeri yoksa (admin girmişse) kaldırma reddedilir; kayıt sıfırlanabilir.
 --    Admin kimliği uygulamada sunucudaki admin oturumundan gelir. Dönüş: changed, version.
 create or replace function correct_match_stats(
@@ -131,6 +138,7 @@ create or replace function correct_match_stats(
 ) returns jsonb language plpgsql as $$
 declare
   v_row player_match_stats;
+  v_empty boolean;
 begin
   if (p_goals is not null and p_goals not between 0 and stats_max()) or (p_assists is not null and p_assists not between 0 and stats_max()) then
     raise exception 'Gol ve asist 0 ile % arasında tam sayı olmalıdır.', stats_max();
@@ -158,12 +166,28 @@ begin
     end if;
     return jsonb_build_object('changed', true, 'version', 1);
   end if;
+  v_empty := coalesce(v_row.admin_goals, v_row.player_goals) is null; -- sıfırlanmış kayıt
+  if p_reset and v_empty then
+    return jsonb_build_object('changed', false, 'version', v_row.version);
+  end if;
   if v_row.version is distinct from p_version then
     raise exception 'İstatistik başka bir işlemle güncellendi. Sayfayı yenileyip tekrar deneyin.';
   end if;
   if p_reset then
-    delete from player_match_stats where match_id = p_match and player_id = p_player;
-    return jsonb_build_object('changed', true, 'version', 0);
+    update player_match_stats set
+      player_goals = null, player_assists = null, admin_goals = null, admin_assists = null,
+      admin_by = p_admin, admin_at = now(), version = version + 1, updated_at = now()
+    where match_id = p_match and player_id = p_player;
+    return jsonb_build_object('changed', true, 'version', v_row.version + 1);
+  end if;
+  if v_empty then
+    -- Sıfırlanmış kayıt = istatistik girilmemiş: admin iki değeri birlikte girer.
+    if p_goals is null and p_assists is null then
+      return jsonb_build_object('changed', false, 'version', v_row.version);
+    end if;
+    if p_goals is null or p_assists is null then
+      raise exception 'İstatistiği girilmemiş oyuncu için gol ve asist birlikte girilmelidir.';
+    end if;
   end if;
   if v_row.admin_goals is not distinct from p_goals and v_row.admin_assists is not distinct from p_assists then
     return jsonb_build_object('changed', false, 'version', v_row.version);
@@ -188,7 +212,7 @@ create or replace function player_match_stats_editor(p_player bigint, p_match bi
       'match_date', m.match_date,
       'team', mp.team,
       'result', m.result,
-      'submitted', s.match_id is not null,
+      'submitted', coalesce(s.admin_goals, s.player_goals) is not null,
       'goals', coalesce(s.admin_goals, s.player_goals),
       'assists', coalesce(s.admin_assists, s.player_assists),
       'goals_locked', s.admin_goals is not null,
