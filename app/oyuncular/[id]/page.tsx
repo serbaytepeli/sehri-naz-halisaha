@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { CardHeader, FormRow, SkillBars, StatsGrid } from '@/components/cards';
+import { GoalStats } from '@/components/match-stats';
 import { getPlayerProfile } from '@/lib/queries';
 import { requireViewer } from '@/lib/session';
 
@@ -52,6 +53,18 @@ export default async function PlayerPage({ params }: PageProps<'/oyuncular/[id]'
           <h3 className="mb-1.5 text-sm font-semibold text-gray-700">Son 5 Maç</h3>
           <FormRow form={p.form} />
         </div>
+      </section>
+      {/* Maç istatistikleri beceri puanlarından ayrıdır: gol/asist genel ortalamayı veya becerileri değiştirmez. */}
+      <section className="card space-y-3" aria-labelledby="gol-asist">
+        <h2 id="gol-asist" className="font-bold">
+          Gol ve Asist İstatistikleri
+        </h2>
+        <GoalStats played={p.stats.played} goals={p.goals} />
+        {mine && (
+          <Link href="/hesap#mac-istatistikleri" className="inline-block text-sm font-medium text-green-800 underline">
+            Maç istatistiklerimi gir veya düzenle
+          </Link>
+        )}
       </section>
       {mine && card?.primary_position && (
         <Link href="/hesap#oyuncu-karti" className="btn-light w-full">

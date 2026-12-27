@@ -6,6 +6,7 @@ import { checkAdminLogin, type AdminRow } from '@/lib/crypto';
 import { db, errorMessage, must, UserError } from '@/lib/db';
 import { getPushConfig, notifyAdmins, sendTestTo } from '@/lib/notify';
 import { ALL_SKILLS, parseCardForm, parseOverrides, type Position } from '@/lib/cards';
+import { parseOverride, parseStat, STAT_ERROR } from '@/lib/stats';
 import {
   attendancePush,
   cardCreatedPush,
@@ -356,6 +357,65 @@ export async function calibratePlayer(_: State, fd: FormData) {
     );
     // Kalibrasyon kartın son eksik değerini sağlayıp kartı İLK kez tamamladıysa (yalnızca bir kez). Kalibrasyon ayrıntısı yok.
     notifyAdmins(cardCreatedPush(playerId, r));
+  });
+}
+
+/* ---------- Maç istatistikleri (gol ve asist) ---------- */
+
+/**
+ * Oyuncu kendi gol/asist istatistiğini girer veya düzenler. Oyuncu kimliği YALNIZCA imzalı oturumdan alınır (formdaki
+ * oyuncu id'si okunmaz). Uygunluk (tamamlanmış maç + Mavi/Turuncu) ve admin düzeltmesi olan alanların korunması
+ * veritabanında, kayıt anında kontrol edilir (save_match_stats). Aynı değerlerin tekrar kaydı bir şey değiştirmez.
+ * Bildirim gönderilmez (adminlere her istatistik için bildirim yok).
+ */
+export async function saveMatchStats(_: State, fd: FormData): Promise<State> {
+  const { playerId } = await getViewer();
+  if (!playerId) return { error: 'Bu işlem için oyuncu girişi gerekir.' };
+  const matchId = parseNonNegInt(fd.get('match'));
+  const version = parseNonNegInt(fd.get('version'));
+  if (!matchId || version === null) return { error: 'Geçersiz kayıt. Sayfayı yenileyip tekrar dene.' };
+  const goals = parseStat(fd.get('goals'));
+  const assists = parseStat(fd.get('assists'));
+  if (goals === null || assists === null) return { error: STAT_ERROR };
+  try {
+    await rateLimit(`stats:${playerId}`, 60, 600);
+    must(await db().rpc('save_match_stats', { p_match: matchId, p_player: playerId, p_goals: goals, p_assists: assists, p_version: version }));
+    return { ok: 'Maç istatistiklerin kaydedildi.' };
+  } catch (e) {
+    return { error: errorMessage(e) };
+  } finally {
+    revalidatePath('/', 'layout');
+  }
+}
+
+/**
+ * Admin düzeltmesi (kalibrasyonla aynı yaklaşım): g/a boş = düzeltme yok (oyuncunun değeri geçerli ve düzenlenebilir),
+ * sayı = düzeltme (kilitli). reset=1: oyuncunun bu maçtaki kaydını siler (onaylı). Admin kimliği oturumdan.
+ * Uygunluk ve sürüm veritabanında kontrol edilir (correct_match_stats). Bildirim gönderilmez.
+ */
+export async function correctMatchStats(_: State, fd: FormData) {
+  const reset = fd.get('reset') === '1';
+  return admin(reset ? 'Oyuncunun maç istatistiği sıfırlandı.' : 'İstatistik kaydedildi.', async () => {
+    const adminId = await sessionAdmin();
+    const matchId = id(fd);
+    const playerId = parseNonNegInt(fd.get('player'));
+    if (!playerId) throw new UserError('Geçersiz kayıt.');
+    const version = int(fd, 'version');
+    const goals = reset ? null : parseOverride(fd.get('goals'));
+    const assists = reset ? null : parseOverride(fd.get('assists'));
+    if (goals === 'invalid' || assists === 'invalid') throw new UserError(STAT_ERROR);
+    await rateLimit(`stats-admin:${adminId}`, 120, 600);
+    must(
+      await db().rpc('correct_match_stats', {
+        p_match: matchId,
+        p_player: playerId,
+        p_admin: adminId,
+        p_goals: goals,
+        p_assists: assists,
+        p_reset: reset,
+        p_version: version,
+      }),
+    );
   });
 }
 

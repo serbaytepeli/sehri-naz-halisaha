@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import type { ReactNode } from 'react';
 import { CardMeta } from '@/components/cards';
+import { StatLine } from '@/components/match-stats';
 import { formatDay, formatTime, formatWeekday, RESULT_TEXT, STATUS_TEXT, type Result, type RosterPlayer, type Status } from '@/lib/utils';
 
 /* ---------- İkonlar (satır içi SVG, harici bağımlılık yok) ---------- */
@@ -127,8 +128,23 @@ const TEAM_STYLE = {
   red: { box: 'border-red-200', head: 'bg-red-50 text-red-800' },
 };
 
-/** Takım listesi: oyuncu adı kart sayfasına bağlanır; kartı varsa mevki simgesi ve forma numarası yazılır (yer tutucu yok). */
-export function TeamList({ title, players, color, max }: { title: string; players: RosterPlayer[]; color: 'blue' | 'orange' | 'gray' | 'red'; max?: number }) {
+/**
+ * Takım listesi: oyuncu adı kart sayfasına bağlanır; kartı varsa mevki simgesi ve forma numarası yazılır (yer tutucu yok).
+ * stats verilirse (yalnızca tamamlanmış maçta) her oyuncunun etkin gol/asisti; girilmemişse nötr "—".
+ */
+export function TeamList({
+  title,
+  players,
+  color,
+  max,
+  stats,
+}: {
+  title: string;
+  players: RosterPlayer[];
+  color: 'blue' | 'orange' | 'gray' | 'red';
+  max?: number;
+  stats?: Map<number, { goals: number; assists: number }>;
+}) {
   const style = TEAM_STYLE[color];
   return (
     <section className={`overflow-hidden rounded-2xl border-2 bg-white shadow-sm ${style.box}`}>
@@ -150,6 +166,7 @@ export function TeamList({ title, players, color, max }: { title: string; player
                 </Link>
                 <CardMeta position={p.position} jersey={p.jersey} />
               </span>
+              {stats && <StatLine stats={stats.get(p.id)} />}
             </li>
           ))}
         </ol>

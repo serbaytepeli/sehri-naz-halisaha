@@ -15,11 +15,13 @@ import {
   updateMatchDate,
 } from '@/app/actions';
 import { Form, MatchTools } from '@/components/client';
+import { AdminStats } from '@/components/match-stats';
 import { NotificationPrefs, PushSettings } from '@/components/push';
 import { ResultText, StatusBadge } from '@/components/ui';
 import { db, must } from '@/lib/db';
 import { getPushConfig } from '@/lib/notify';
-import { getCopySource, getMatch, getNotificationPrefs } from '@/lib/queries';
+import { getCopySource, getMatch, getMatchStatsAdmin, getNotificationPrefs } from '@/lib/queries';
+import type { AdminStatsRow } from '@/lib/stats';
 import { getViewer } from '@/lib/session';
 import { formatDate, formatDay, formatTime, fromLocalInput, fullName, hasStarted, nextWednesday, toLocalInput, type Result, type Status, type Team } from '@/lib/utils';
 
@@ -36,7 +38,11 @@ export default async function AdminPage({ searchParams }: PageProps<'/admin'>) {
       db().from('players').select('id, first_name, last_name, is_active').then(must),
       selectedId ? getMatch(selectedId) : null,
     ]);
-  const prefs = await getNotificationPrefs(viewer.adminId);
+  const [prefs, stats] = await Promise.all([
+    getNotificationPrefs(viewer.adminId),
+    // Oyuncu istatistikleri yalnızca tamamlanmış maçta (tek ifade: değerler ve sürüm aynı anlık görüntüden).
+    selected?.status === 'COMPLETED' ? getMatchStatsAdmin(selected.id) : null,
+  ]);
   players.sort((a, b) => fullName(a).localeCompare(fullName(b), 'tr'));
   // Varsayılan: maçı olmayan ilk çarşamba 22.00 (tek tuşla yeni maç).
   const taken = new Set(matches.map((m) => toLocalInput(new Date(m.match_date))));
@@ -94,7 +100,7 @@ export default async function AdminPage({ searchParams }: PageProps<'/admin'>) {
         </Form>
       </section>
 
-      {selected && <MatchEditor match={selected} players={players} />}
+      {selected && <MatchEditor match={selected} players={players} stats={stats} />}
 
       <section className="card space-y-2">
         <h2 className="font-bold">Maçlar</h2>
@@ -170,7 +176,7 @@ function AdminLogin() {
   );
 }
 
-function MatchEditor({ match, players }: { match: NonNullable<Awaited<ReturnType<typeof getMatch>>>; players: Player[] }) {
+function MatchEditor({ match, players, stats }: { match: NonNullable<Awaited<ReturnType<typeof getMatch>>>; players: Player[]; stats: AdminStatsRow[] | null }) {
   const completed = match.status === 'COMPLETED';
   const inRoster = new Set(match.match_players.map((r) => r.player_id));
   const initial = Object.fromEntries(match.match_players.map((r) => [r.player_id, r.team])) as Record<number, Team>;
@@ -228,6 +234,7 @@ function MatchEditor({ match, players }: { match: NonNullable<Awaited<ReturnType
         shareRoster={shareRoster}
         setResult={setResult}
       />
+      {stats && <AdminStats matchId={match.id} rows={stats} />}
     </section>
   );
 }

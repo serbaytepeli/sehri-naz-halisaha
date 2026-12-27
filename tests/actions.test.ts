@@ -10,13 +10,14 @@ const SOURCE = readFileSync(new URL('../app/actions.ts', import.meta.url), 'utf8
 // setAttendance oyuncu işlemidir: kendi oturumundaki oyuncu için çalışır (aşağıdaki ayrı test).
 // retryPushCleanup: yalnızca bu cihazın imzalı bekleyen temizlik çerezindeki kayıtları siler (çıkıştan sonra oturum yoktur).
 // savePlayerCard oyuncu işlemidir: yalnızca oturumdaki oyuncunun kendi kartı (tests/cards.test.ts).
-const PUBLIC = ['playerLogin', 'adminLogin', 'logout', 'setAttendance', 'retryPushCleanup', 'savePlayerCard'];
+// saveMatchStats oyuncu işlemidir: yalnızca oturumdaki oyuncunun kendi istatistiği (tests/stats.test.ts).
+const PUBLIC = ['playerLogin', 'adminLogin', 'logout', 'setAttendance', 'retryPushCleanup', 'savePlayerCard', 'saveMatchStats'];
 
 test('oyuncu admin işlemi yapamaz: tüm admin action\'ları sunucuda admin() kontrolünden geçer', () => {
   const actions = [...SOURCE.matchAll(/export async function (\w+)\(/g)].map((m) => m[1]);
   const adminActions = actions.filter((a) => !PUBLIC.includes(a));
   assert.deepEqual(adminActions.sort(), [
-    'calibratePlayer', 'createMatch', 'pushStatus', 'removePushSubscription', 'saveNotificationPrefs', 'savePushSubscription', 'saveRoster', 'sendTestPush',
+    'calibratePlayer', 'correctMatchStats', 'createMatch', 'pushStatus', 'removePushSubscription', 'saveNotificationPrefs', 'savePushSubscription', 'saveRoster', 'sendTestPush',
     'setMatchStatus', 'setResult', 'shareRoster', 'togglePlayer', 'updateMatchDate',
   ]);
   for (const name of adminActions) {

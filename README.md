@@ -10,6 +10,7 @@ Her çarşamba 22.00'de oynanan 7'ye 7 halısaha maçlarını yönetmek için ba
 - **WhatsApp paylaşımı:** katılım bildirimi, maç kadrosu (tam kadro veya eksik oyuncu duyurusu) ve maç sonucu için hazır mesajı WhatsApp'ta tek tıkla paylaşma (bkz. 12.2). Mesajı gönderen kullanıcıdır; otomatik gönderim yoktur.
 - **Admin bildirimleri (Web Push):** yeni kayıt, katılım ve yedek listesi değişiklikleri, kadro tamamlanma/eksilme, maç oluşturma/iptal, maç sonucu ve oyuncu kartı oluşturma olaylarında adminlerin telefonuna (iPhone/iPad ana ekran uygulaması, Android Chrome) otomatik bildirim gider. Her admin hangi kategorileri alacağını seçer (bkz. 16 ve 18).
 - **Oyuncu kartları:** her oyuncu isteğe bağlı olarak lakap, forma numarası, mevki, tercih ettiği ayak ve beceri puanlarını girer; genel ortalama otomatik hesaplanır. Adminler puanları kalibre edebilir. **Oyuncular** sayfasında tüm oyuncular ve kartları görünür (bkz. 17).
+- **Gol ve asist istatistikleri:** oyuncular tamamlanan maçlar için kendi gol ve asist sayılarını girer; adminler düzeltebilir. Liderlik sayfasında **Gol Krallığı** ve **Asist Krallığı**, kartta ve maç sayfasında gol/asist bilgisi (bkz. 19).
 
 İstatistikler ayrı sayaçlarda tutulmaz. Tamamlanan maçlardan her seferinde yeniden hesaplanır, bu yüzden sonuç düzeltildiğinde liderlik tablosu kendiliğinden doğru olur.
 
@@ -264,6 +265,79 @@ Adımlar:
 Not: Supabase API'si şema değişikliğini kendiliğinden algılar. Yayından sonra "Bir hata oluştu" görürseniz SQL Editor'da `notify pgrst, 'reload schema';` çalıştırıp sayfayı yenileyin.
 
 Geri dönüş için bkz. 17.10.
+
+### 6.6. Mevcut kurulumu güncelleme: `0008_player_match_stats.sql` (gol ve asist istatistikleri)
+
+Bu migration yalnızca **ekler**: yeni bir tablo, iki görünüm ve altı fonksiyon. 0001–0007 değişmez, mevcut tablolara, fonksiyonlara ve verilere (oyuncular, maçlar, kadrolar, sonuçlar, kartlar, kalibrasyonlar, adminler, bildirim abonelikleri ve tercihleri) dokunmaz. Hiçbir oyuncu için otomatik (sıfır) kayıt oluşturmaz. Tekrar çalıştırılması güvenlidir. Şu an yayında olan sürüm (PR #9) migration'dan sonra aynen çalışır (yeni nesneleri kullanmaz).
+
+| Nesne | Açıklama |
+| --- | --- |
+| `player_match_stats` (tablo) | Maç + oyuncu başına **tek** kayıt (birincil anahtar `match_id, player_id`). Oyuncunun girdiği `player_goals`/`player_assists` ve admin düzeltmesi `admin_goals`/`admin_assists` **ayrı** sütunlarda; özel `admin_by` (→ `admins`, admin silinirse boşalır), `admin_at`; iyimser kilit `version`; `created_at`, `updated_at`. Maç veya oyuncu silinirse kayıt da silinir. Kısıtlar: her değer 0–30; etkin gol ve etkin asist birlikte vardır (yarım kayıt yok). İndeks: `player_id`. |
+| `match_stats_public` (görünüm) | Herkese açık sayfalar için: `match_id, player_id, goals, assists` — yalnızca **etkin** değerler (`admin ?? oyuncu`) ve yalnızca şu anda uygun (tamamlanmış maç + Mavi/Turuncu) kayıtlar. Asıl değer, admin kimliği ve zaman yok. |
+| `player_goal_stats` (görünüm) | Oyuncu başına `played` (aynen `player_stats`), `goals`, `assists`, `submitted` (istatistik girilen uygun maç sayısı). |
+| `stats_max()`, `stats_eligible(maç, oyuncu)` | Üst sınır (30) ve uygunluk kuralı (tek yerde). |
+| `save_match_stats(...)` | Oyuncunun kendi kaydı (ekleme/güncelleme, kilitli alanlara dokunmaz). |
+| `correct_match_stats(...)` | Admin düzeltmesi, düzeltme kaldırma, sıfırlama. |
+| `player_match_stats_editor(oyuncu, maç?)`, `match_stats_admin(maç)` | Düzenleme ekranları için tek SQL ifadesiyle (tutarlı anlık görüntü) okuma. |
+
+Güvenlik: tabloda RLS açık ve politika yok. `public`, `anon` ve `authenticated` rollerinden tablo, iki görünüm ve tüm fonksiyonlar üzerindeki yetkiler geri alınır; yalnızca sunucu (`service_role`) erişir. Görünümler `security_invoker = true` ile tanımlıdır (sorgulayanın yetkileriyle çalışır, RLS'yi atlamaz).
+
+**Sıra:** önce 0008, **sonra** yeni uygulama sürümü. Yeni sürüm bu migration olmadan çalışmaz (maç sayfası, Hesabım, liderlik ve kart sayfaları yeni görünümleri okur). 0005, 0006 ve 0007 önceden uygulanmış olmalıdır.
+
+Migration **öncesi** kontrol (SQL Editor, yalnızca okur; sonuçları not edin):
+
+```sql
+select
+  (select count(*) from pg_proc where proname in ('mark_card_completed', 'player_card_editor', 'player_card_calibration')) as pr9_fonksiyon,
+  to_regclass('player_cards') as kart_tablosu,
+  to_regclass('player_match_stats') as istatistik_tablosu,
+  (select count(*) from players) as oyuncu,
+  (select count(*) from matches) as mac,
+  (select count(*) from match_players) as kadro_satiri,
+  (select count(*) from admins) as admin,
+  (select count(*) from push_subscriptions) as abonelik,
+  (select count(*) from player_cards) as kart,
+  (select md5(string_agg(t::text, ',' order by id)) from player_stats t) as istatistik_ozeti,
+  (select md5(string_agg(t::text, ',' order by id)) from matches t) as mac_ozeti,
+  (select md5(coalesce(string_agg(t::text, ',' order by player_id), '')) from player_cards_public t) as kart_ozeti;
+```
+
+Beklenen: `pr9_fonksiyon` = 3 ve `kart_tablosu` = `player_cards` (PR #9 migration'ları uygulanmış olmalı; değilse önce 6.5). `istatistik_tablosu` boş.
+
+Adımlar:
+
+1. SQL Editor → **New query** → `0008_player_match_stats.sql` içeriğinin tamamı → **Run** ("Success. No rows returned").
+2. Öncesi sorgusunu **tekrar** çalıştırın: `istatistik_tablosu` dışındaki **tüm** değerler (sayılar ve üç özet) **aynı** olmalı; `istatistik_tablosu` artık `player_match_stats`.
+3. Migration **sonrası** kontrol:
+
+   ```sql
+   select
+     (select count(*) from pg_proc where proname in ('stats_max', 'stats_eligible', 'save_match_stats', 'correct_match_stats',
+                                                    'player_match_stats_editor', 'match_stats_admin')) as fonksiyon,          -- 6
+     (select relrowsecurity from pg_class where relname = 'player_match_stats') as rls,                                      -- true
+     (select bool_and(coalesce(array_to_string(reloptions, ',') like '%security_invoker=true%', false))
+        from pg_class where relname in ('match_stats_public', 'player_goal_stats')) as security_invoker,                    -- true
+     has_table_privilege('anon', 'player_match_stats', 'select') or has_table_privilege('authenticated', 'player_match_stats', 'select')
+       or has_table_privilege('anon', 'match_stats_public', 'select') or has_table_privilege('authenticated', 'match_stats_public', 'select')
+       or has_table_privilege('anon', 'player_goal_stats', 'select') or has_table_privilege('authenticated', 'player_goal_stats', 'select') as dis_erisim, -- false
+     has_function_privilege('anon', 'save_match_stats(bigint, bigint, integer, integer, bigint)', 'execute')
+       or has_function_privilege('authenticated', 'save_match_stats(bigint, bigint, integer, integer, bigint)', 'execute')
+       or has_function_privilege('anon', 'correct_match_stats(bigint, bigint, bigint, integer, integer, boolean, bigint)', 'execute')
+       or has_function_privilege('authenticated', 'correct_match_stats(bigint, bigint, bigint, integer, integer, boolean, bigint)', 'execute')
+       or has_function_privilege('anon', 'player_match_stats_editor(bigint, bigint)', 'execute')
+       or has_function_privilege('authenticated', 'match_stats_admin(bigint)', 'execute') as anon_fonksiyon,              -- false
+     (select count(*) from player_match_stats) as istatistik_kaydi,                                                          -- 0
+     (select count(*) from player_goal_stats) = (select count(*) from player_stats) as oyuncu_sayisi_ayni,                  -- true
+     (select count(*) from player_goal_stats where goals <> 0 or assists <> 0 or submitted <> 0) as sifir_olmayan;          -- 0
+   ```
+
+4. Sitenin (henüz eski sürüm) eskisi gibi çalıştığını kontrol edin: ana sayfa, maç sayfası, liderlik, kart sayfası, admin paneli.
+5. PR'ı merge edin; Vercel yayınlar. **Yeni ortam değişkeni yoktur**; VAPID değişkenleri ve bildirim abonelikleri aynen kalır.
+6. Yayından sonra 19.9'daki kontrol listesini uygulayın.
+
+Not: Yayından sonra "Bir hata oluştu" görürseniz SQL Editor'da `notify pgrst, 'reload schema';` çalıştırıp sayfayı yenileyin.
+
+Geri dönüş için bkz. 19.10.
 
 ## 7. Admin hesaplarını yönetme
 
@@ -720,7 +794,7 @@ Seviye (elmas/altın/gümüş/bronz), nadirlik, zayıf etiketi, beceri sıralama
 Kart sayfasında: Oynadığı Maç, Galibiyet, Beraberlik, Mağlubiyet, Galibiyet Oranı ve **Son 5 Maç** (G/M/B; renk + ekran okuyucu metni, en yeniden eskiye).
 
 - Liderlik tablosuyla aynı kural (`player_stats` görünümü): yalnızca sonucu girilmiş **tamamlanmış** maçlarda Mavi veya Turuncu takımda oynanan maçlar. İptal edilen, oynanmamış maçlar, yedekler ve gelemeyecekler sayılmaz. Sonuç düzeltmesi istatistiğe kendiliğinden yansır. Liderlik puanlaması değişmedi.
-- Hiç maç yoksa: "Henüz tamamlanan bir maçta oynamadı…" (sıfıra bölme yok). Gol/asist tutulmadığı için gösterilmez.
+- Hiç maç yoksa: "Henüz tamamlanan bir maçta oynamadı…" (sıfıra bölme yok). Gol ve asist ayrı bölümde gösterilir (bkz. 19).
 - Kart sayfası sabit sayıda sorgu yapar (oyuncu başına sorgu yok); rehber iki sorguyla yüklenir.
 
 ### 17.7. Kadro gösterimi ve WhatsApp
@@ -856,3 +930,115 @@ Bölüm 6.5: önce `0006_player_cards.sql`, sonra `0007_notification_events.sql`
 - PR #8'deki gibi en iyi çaba (best-effort): sunucuda yeniden deneme kuyruğu yoktur; teslim Apple/Google servislerine bağlıdır.
 - Oyuncular kendi kendilerine yedek listesine katılamaz (mevcut iş akışı); yedek listesi olaylarının çoğu admin kadro kayıtlarından ve "tekrar gelebilirim"den üretilir.
 - Veritabanında elle (SQL Editor) yapılan değişiklikler ve eski sürümün fonksiyonları bildirim üretmez.
+
+## 19. Gol ve asist istatistikleri
+
+### 19.1. Ne yapar?
+
+- Oyuncular tamamlanan maçlar için **kendi** gol ve asist sayılarını girer (isteğe bağlı, admin onayı gerekmez). Giriş yerleri: tamamlanan maçın sayfasında **Maç İstatistiklerim** ve **Hesabım → Maç İstatistiklerim** (uygun tüm maçlar, durum: **İstatistik Gir** / **Kaydedildi** / **Düzenle**).
+- Girilmemiş maç varsa Hesabım'da nazik bir hatırlatma: "⚽ Henüz istatistiklerini girmediğin maçlar var.", bekleyen maç sayısı ve **İstatistiklerimi Gir** düğmesi. Otomatik açılan pencere ve bildirim yoktur.
+- Tamamlanan maçın kadrosunda her oyuncunun yanında "⚽ 3 👟 2"; girilmemişse nötr "—". "İstatistik giren oyuncular: 11/14". Kaleci simgesi, forma numarası ve kart bağlantıları korunur. Planlanmış maçlarda istatistik gösterilmez.
+- **Liderlik** sayfasında üç sekme: 🏆 **Genel Klasman** (varsayılan, değişmedi), ⚽ **Gol Krallığı**, 👟 **Asist Krallığı** (adres: `/liderlik?tab=gol`, `/liderlik?tab=asist`).
+- Oyuncu kartında **Gol ve Asist İstatistikleri**: ⚽ Toplam Gol, 👟 Toplam Asist, 🎯 Gol Katkısı (gol + asist), Maç Başına Gol, Maç Başına Asist.
+- Resmî maç sonucu gollerden **türetilmez**; admin'in girdiği sonuç geçerlidir. Gol/asist beceri puanlarını ve kart ortalamasını **değiştirmez**.
+
+### 19.2. Kimler, hangi maçlar için girebilir?
+
+- Yalnızca giriş yapmış oyuncu, yalnızca **kendisi** için. Oyuncu kimliği imzalı oturum çerezinden alınır; formdaki herhangi bir oyuncu alanı okunmaz.
+- Uygun maç: durumu **Tamamlandı** ve sonucu girilmiş, oyuncunun **Mavi veya Turuncu** takımda olduğu maç. Yedekler, gelemeyecekler, kadroda olmayanlar, iptal edilen, planlanmış ve sonucu girilmemiş maçlar uygun değildir. Uygunluk her yazmada veritabanında, maç satırı kilitlenerek kontrol edilir (kadro/sonuç değişikliğiyle yarışmaz).
+- **Geçmiş maçlar** desteklenir: oyuncu Mavi/Turuncu oynadığı tüm tamamlanmış maçlar için sonradan girebilir. Oyuncu kartı gerekmez.
+
+### 19.3. Doğrulama
+
+- Gol ve asist **0–30** arası tam sayı (üst sınır `stats_max()` ve `lib/stats.ts` → `STAT_MAX`; değiştirmek için ikisi ve tablo kısıtları birlikte güncellenmelidir). Negatif, ondalık, metin, boş ve sınır dışı değerler istemcide, sunucuda ve veritabanı kısıtıyla reddedilir: "Gol ve asist 0 ile 30 arasında tam sayı olmalıdır."
+- **"Girilmedi" ≠ "0 girildi":** kayıt yalnızca oyuncu (veya admin) kaydettiğinde oluşur. 0/0 kaydı "Kaydedildi" sayılır; kaydı olmayan maç "İstatistik Gir" görünür.
+- Aynı değerlerin tekrar gönderimi (çift tıklama) değişiklik yapmaz; maç + oyuncu başına tek kayıt (birincil anahtar).
+- Eşzamanlı düzenleme: her kayıt bir `version` taşır. Eski ekrandan gelen farklı değerler reddedilir: "Maç istatistiklerin başka bir işlemle güncellendi. Sayfayı yenileyip tekrar dene." Hiçbir değer sessizce ezilmez.
+
+### 19.4. Admin düzeltmeleri
+
+Yönetim → tamamlanan maç → **Oyuncu İstatistikleri** (Oyuncu / Gol / Asist; her iki admin de kullanabilir):
+
+- Girenleri ve eksikleri görür ("İstatistik giren oyuncular: x/y"; eksikler "-").
+- Bir satırı açınca oyuncunun girdiği değer ve **Gol düzeltmesi** / **Asist düzeltmesi** alanları. Düzeltme gol veya asist için **ayrı ayrı** yapılabilir; düzeltilen alan oyuncu için **kilitlenir** (salt okunur, açıklamasız ve nötr gösterilir), diğer alanı oyuncu düzenleyebilir.
+- Hiç girmemiş oyuncu için admin iki değeri birlikte girer (ikisi de kilitlenir).
+- Düzeltmeyi kaldırmak: alanı boşaltıp **Kaydet** → oyuncunun kendi değeri yeniden geçerli olur. (Oyuncunun hiç girmediği değerin düzeltmesi kaldırılamaz; bunun yerine sıfırlama.)
+- **İstatistiği Sıfırla** (onay ister): kayıt tamamen silinir; oyuncu "girilmedi" görünür ve yeniden girebilir.
+- Oyuncu değeri ile admin değeri ayrı saklanır: **etkin değer = admin değeri varsa o, yoksa oyuncu değeri**. Admin kimliği ve zamanı veritabanında özel olarak tutulur; herkese açık sayfalarda, oyuncunun kendi ekranında ve görünümlerde yer almaz. Geçmiş (log) tutulmaz.
+- Yetki: yalnızca etkin admin oturumu (`admin()` kapısı, her istekte admins tablosundan aktiflik kontrolü). Admin kimliği oturumdan gelir. Hız sınırı: oyuncu başına 10 dakikada 60 kayıt, admin başına 10 dakikada 120 düzeltme.
+- İstatistik girişi ve düzeltmeleri **push bildirimi üretmez**; mevcut bildirimler ve tercihler aynen çalışır.
+
+### 19.5. Krallık sıralaması ve ortalamalar
+
+- Sütunlar: **Sıra, Oyuncu, Maç, Gol** (veya **Asist**), **Ort.** Tüm zamanlar (sezon yok).
+- Sıralama toplam gole (asist sekmesinde toplam asiste) göre azalan. **Eşitlik:** aynı toplamdaki oyuncular aynı sırayı paylaşır, sonraki sıra atlanır (yarışma sıralaması: 1, 2, 2, 4); eşitler kendi içinde Türkçe alfabetik (ad, soyad) listelenir. İlk üç sırada 🥇🥈🥉 (eşit oyuncular aynı madalyayı alır).
+- Yalnızca toplamı **en az 1** olan oyuncular listelenir. Boş durum: "Henüz gol istatistiği bulunmuyor." / "Henüz asist istatistiği bulunmuyor."
+- Toplam = oyuncunun uygun maçlardaki **etkin** değerlerinin toplamı (`player_goal_stats`).
+- **Maç** = Genel Klasman ile aynı kural (`player_stats.played`: tamamlanmış, sonuçlu, Mavi/Turuncu).
+- **Ort.** = toplam / oynanan maç (istatistik girilmemiş maçlar **dahil**), iki ondalık, Türkçe biçim (ör. 2,25). Oynanan maç 0 ise 0,00 (sıfıra bölme yok).
+- **Eksik istatistik:** girilmemiş maç toplama 0 katkı yapar ama bölende sayılır; listedeki herhangi bir oyuncunun eksik maçı varsa tablonun altında açıklama gösterilir. Kartta: "8 maçın 6'sında istatistik girildi." Hiç kayıt yoksa: "Henüz gol ve asist istatistiği girilmedi."
+- İsimler oyuncu kartına bağlanır. Telefon numarası hiçbir yerde gösterilmez veya gönderilmez.
+
+### 19.6. Veri bütünlüğü
+
+- **Sonuç düzeltmesi:** gol/asist kayıtları aynen kalır, mükerrer sayım olmaz; galibiyet/mağlubiyet `player_stats`'tan yeniden hesaplanır.
+- **Kadro düzeltmesi:** kayıtlar kadrodan bağımsız saklanır. Takımdan çıkarılan (yedeğe alınan/gelemeyecek yapılan) oyuncunun o maçtaki kaydı **silinmez** ama hiçbir toplamda, maç sayfasında ve krallıkta sayılmaz ve oyuncu artık düzenleyemez; tekrar takıma alınırsa eski kayıt yeniden geçerli olur. Yeni eklenen oyuncu kendi değerlerini girebilir. Kayıtlar oyuncular arasında **aktarılmaz**.
+- **İptal / yeniden açma / uygunluk kaybı:** maç tamamlanmış durumdan çıkarsa (uygulamada tamamlanan maç iptal edilemez; yalnızca veritabanında elle) kayıtlar hemen hariç tutulur ama korunur.
+- **Kadro kopyalama:** yeni maça yalnızca oyuncular kopyalanır, istatistik kopyalanmaz (yeni maç planlanmış olduğundan zaten uygun değildir).
+- Liderlik puanlaması, maç sonuçları, kart puanları ve kalibrasyonlar bu özellikten etkilenmez.
+- Sorgular: krallık ve kart sayfası tek görünüm sorgusu (oyuncu başına sorgu yok), maç sayfası tek görünüm sorgusu + oyuncunun kendi kaydı için tek RPC; kayıttan sonra tüm sayfalar yeniden doğrulanır (`revalidatePath('/', 'layout')`).
+
+### 19.7. Veritabanı değişiklikleri ve sıra
+
+`supabase/migrations/0008_player_match_stats.sql` (ayrıntılar, öncesi/sonrası SQL kontrolleri ve adımlar: 6.6). Sıra: 0001 → … → 0007 → **0008** → yeni uygulama sürümü. Yeni ortam değişkeni, servis veya bağımlılık yoktur.
+
+### 19.8. Yayın
+
+1. 6.6'daki öncesi kontrolü çalıştırıp sonuçları not edin.
+2. `0008_player_match_stats.sql`'i çalıştırın; öncesi kontrolünü tekrar (değerler aynı) ve sonrası kontrolünü çalıştırın.
+3. PR'ı merge edin; Vercel yayınlar.
+4. 19.9'daki kontrol listesini uygulayın.
+
+### 19.9. Yayından sonra kontrol listesi (canlı ortam, manuel)
+
+1. Tamamlanan bir maçta Mavi/Turuncu oynamış bir oyuncu olarak giriş → Hesabım'da hatırlatma, bekleyen maç sayısı ve **İstatistiklerimi Gir**.
+2. Bir maç için + / − düğmeleri ve doğrudan sayı girişiyle değer girip **İstatistiklerimi Kaydet** → "Maç istatistiklerin kaydedildi."; satır **Kaydedildi** olur, bekleyen sayı azalır. 31 veya -1 yazınca hata mesajı ve pasif düğme.
+3. Bir maç için 0/0 kaydedin: "Kaydedildi" görünmeli (girilmedi'den farklı).
+4. Maç sayfasında kadroda "⚽ n 👟 n", girmeyenlerde "—", "İstatistik giren oyuncular: x/14". Planlanmış maçta hiçbiri görünmemeli. Yedek olarak oynayan bir oyuncu için giriş bölümü görünmemeli.
+5. Liderlik → **Gol Krallığı** ve **Asist Krallığı**: sıralama, eşitlikte aynı sıra, madalyalar, Türkçe ortalama; **Genel Klasman** değişmemiş olmalı.
+6. Oyuncu kartında **Gol ve Asist İstatistikleri** ve gerekiyorsa "… maçın …'inde istatistik girildi.".
+7. Admin: Yönetim → tamamlanan maç → **Oyuncu İstatistikleri** → bir oyuncunun golünü düzeltin. Oyuncunun ekranında gol salt okunur olmalı, asist düzenlenebilir. Düzeltmeyi kaldırın (alanı boşaltıp kaydedin): oyuncunun değeri geri gelir. Eksik bir oyuncu için iki değeri birlikte girin. Bir kaydı **İstatistiği Sıfırla** ile silin.
+8. İkinci admin ile de bir düzeltme yapın.
+9. Hiçbir istatistik işlemi için push bildirimi gelmemeli; diğer bildirimler (ör. sonuç girişi) çalışmaya devam etmeli.
+10. 320 px genişlikte Liderlik sekmeleri, krallık tabloları, Hesabım ve admin bölümü yatay kaydırma olmadan görünmeli.
+
+### 19.10. Geri dönüş (veri korunur)
+
+- **Kod geri dönüşü (önerilen):** Vercel → Deployments → önceki deployment (PR #9) → **Instant Rollback**. Migration'ı geri almak **gerekmez**: PR #9 sürümü yeni nesneleri kullanmaz ve mevcut hiçbir nesne değişmedi. İstatistik kayıtları yerinde kalır; yeni sürüme dönüldüğünde aynen kullanılır.
+- **Tamamen kaldırmak (isteğe bağlı, yalnızca eski sürüme kalıcı dönülecekse ve yeni sürüm yayında DEĞİLKEN).** Önce kayıtları yedekleyin ve yedeği dışarıya kapatın, sonra kaldırın (oyuncu, maç, kadro, sonuç, kart, admin ve abonelik verilerine dokunmaz):
+
+  ```sql
+  create table if not exists backup_player_match_stats as select * from player_match_stats;
+  alter table backup_player_match_stats enable row level security;
+  revoke all on backup_player_match_stats from anon, authenticated;
+
+  drop view if exists player_goal_stats;
+  drop view if exists match_stats_public;
+  drop function if exists save_match_stats(bigint, bigint, int, int, bigint);
+  drop function if exists correct_match_stats(bigint, bigint, bigint, int, int, boolean, bigint);
+  drop function if exists player_match_stats_editor(bigint, bigint);
+  drop function if exists match_stats_admin(bigint);
+  drop function if exists stats_eligible(bigint, bigint);
+  drop function if exists stats_max();
+  drop table if exists player_match_stats;
+  ```
+
+  Kaldırdıktan sonra 6.6'daki öncesi kontrolü çalıştırın: tüm değerler migration öncesiyle aynı olmalı. Geri yüklemek için: `0008_player_match_stats.sql`'i yeniden çalıştırın, sonra `insert into player_match_stats select * from backup_player_match_stats on conflict do nothing;` ve gerekirse `drop table backup_player_match_stats;`.
+
+### 19.11. Sınırlamalar ve varsayımlar
+
+- Değerler oyuncuların beyanıdır; doğruluğu adminlerin düzeltmesine bağlıdır. Resmî skor, MVP oylaması, sezonlar ve otomatik beceri ayarı yoktur.
+- Tamamlanmış bir maçın tarihi admin tarafından ileri bir tarihe taşınırsa maç (Genel Klasman ile aynı şekilde) tamamlanmış ve uygun sayılmaya devam eder.
+- Düzeltme geçmişi tutulmaz; yalnızca son düzeltmeyi yapan admin ve zamanı saklanır (yalnızca veritabanında).
+- Hatırlatma yalnızca uygulama içindedir (Hesabım); oyunculara push bildirimi gönderilmez.
+- Krallık, gol veya asisti en az 1 olan oyuncuları listeler; pasif oyuncular da (Genel Klasman ile aynı şekilde) listelenebilir.
