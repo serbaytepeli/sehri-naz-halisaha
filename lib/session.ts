@@ -13,6 +13,7 @@ import {
   type Role,
 } from '@/lib/crypto';
 import { db, must } from '@/lib/db';
+import { MAX_PENDING, parsePending, type DeviceRef } from '@/lib/push';
 
 const COOKIE: Record<Role, string> = { player: 'oturum', admin: 'yonetici' };
 
@@ -35,11 +36,11 @@ export async function setSession(role: Role, id?: number, passwordHash?: string)
   });
 }
 
+/** Oyuncu ve admin oturumlarını kapatır. Cihaz bildirim kaydı ayrıca kaldırılır (app/actions.ts logout). */
 export async function clearSessions() {
   const c = await cookies();
   c.delete(COOKIE.player);
   c.delete(COOKIE.admin);
-  c.delete(DEVICE);
 }
 
 /**
@@ -64,6 +65,46 @@ export async function deviceSubscription(): Promise<number | null> {
   const [id, sig] = ((await cookies()).get(DEVICE)?.value ?? '').split('.');
   const n = Number(id);
   return Number.isSafeInteger(n) && n > 0 && typeof sig === 'string' && safeEqual(sig, deviceSig(n)) ? n : null;
+}
+
+export async function forgetDeviceSubscription() {
+  (await cookies()).delete(DEVICE);
+}
+
+/**
+ * Silinemeyen cihaz kayıtları (veritabanına ulaşılamadı): imzalı, httpOnly çerezde saklanır; bilgi kaybolmaz ve
+ * sonraki istekte (sayfa açılışı, giriş, çıkış) yeniden denenir. İmza: çerez değiştirilerek başka bir kayıt silinemez.
+ */
+const PENDING = 'bildirim_sil';
+const pendingSig = (payload: string) => hashKey(`pushdel:${payload}`, secret());
+
+export async function pendingCleanup(): Promise<DeviceRef[]> {
+  const [payload, sig] = ((await cookies()).get(PENDING)?.value ?? '').split('.');
+  if (!payload || !sig || !safeEqual(sig, pendingSig(payload))) return [];
+  try {
+    return parsePending(JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')));
+  } catch {
+    return [];
+  }
+}
+
+export async function setPendingCleanup(refs: DeviceRef[]) {
+  const c = await cookies();
+  if (!refs.length) return void c.delete(PENDING);
+  // Çerez boyutu (~4 KB) aşılmasın: sığmazsa en eski kayıt bırakılır (en yenisi her zaman saklanır).
+  let list = refs.slice(-MAX_PENDING);
+  let payload = Buffer.from(JSON.stringify(list)).toString('base64url');
+  while (payload.length > 3000 && list.length > 1) {
+    list = list.slice(1);
+    payload = Buffer.from(JSON.stringify(list)).toString('base64url');
+  }
+  c.set(PENDING, `${payload}.${pendingSig(payload)}`, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: process.env.NODE_ENV === 'production',
+    path: '/',
+    maxAge: 60 * 60 * 24 * 30,
+  });
 }
 
 /** Admin oturumu her istekte veritabanından doğrulanır: hesap aktif ve şifre değişmemiş olmalı. Geçerliyse admin id'si. */

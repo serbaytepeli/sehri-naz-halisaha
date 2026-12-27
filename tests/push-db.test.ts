@@ -220,3 +220,76 @@ test('kadro özeti kayıtlı veriden: yedekler ve gelemeyecekler kapasiteye say�
   assert.equal(new Date(r.after!.date).getTime() > Date.now(), true);
   assert.equal(Number((await db.one("select count(*) from match_players where match_id = $1 and team = 'SUBSTITUTE'", [m])).count), 2);
 });
+
+/* ---------- Kopyalamalı maç oluşturma (create_match_event) ---------- */
+
+test('kopyalama: önceki maçın 7+7 kadrosu yeni maça kopyalanırsa "Kadrolar tamamlandı!"; eksik kopya, kopyasız ve geçmiş tarih bildirimsiz', async () => {
+  const db = await setup();
+  const { m, ids } = await db.full();
+  await db.pg.query("update matches set status = 'COMPLETED', result = 'DRAW' where id = $1", [m]);
+  const src = Number((await db.one('select roster_version from matches where id = $1', [m])).roster_version);
+  const at = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString();
+  const create = async (date: string, copy: boolean, players = ids) =>
+    (await db.one('select create_match_event($1, $2, $3, $4) as r', [date, copy ? m : null, copy ? src : null, copy ? players : null])).r as {
+      id: number;
+      after: Parameters<typeof rosterPush>[1]['after'];
+    };
+  /** createMatch ile aynı karar: yeni maç kadrosuz başlar (boş → kopya). */
+  const decide = (c: Awaited<ReturnType<typeof create>>) => c.after && rosterPush(c.id, { before: { ...c.after, blue: 0, orange: 0 }, after: c.after });
+
+  const copied = await create(at(14), true);
+  assert.deepEqual([copied.after?.blue, copied.after?.orange], [7, 7]);
+  assert.equal(Number((await db.one("select count(*) from match_players where match_id = $1 and team = 'SUBSTITUTE'", [copied.id])).count), 2);
+  assert.match(decide(copied)?.body ?? '', /^✅ Kadrolar tamamlandı!/);
+  assert.equal(decide(copied)?.url, `/mac/${copied.id}`);
+
+  assert.equal(decide(await create(at(21), false)), null, 'kopyasız (boş) maç');
+  // Bir oyuncu pasif: kopya 6+7 eksik başlar, bildirim yok.
+  await db.pg.query('update players set is_active = false where id = $1', [ids[0]]);
+  const partial = await create(at(28), true, ids.slice(1));
+  assert.deepEqual([partial.after?.blue, partial.after?.orange], [6, 7]);
+  assert.equal(decide(partial), null);
+  await db.pg.query('update players set is_active = true where id = $1', [ids[0]]);
+  // Kural ihlali: create_match ile aynı hata, maç oluşmaz (bildirim satırına gelinmez).
+  const before = Number((await db.one('select count(*) from matches')).count);
+  await assert.rejects(create(at(35), true, ids.slice(2)), /oyuncu listesi değişti/);
+  assert.equal(Number((await db.one('select count(*) from matches')).count), before);
+  // Yetki: yalnızca sunucu.
+  for (const role of ['anon', 'authenticated']) {
+    await db.pg.exec(`set role ${role}`);
+    await assert.rejects(db.pg.query('select create_match_event(now(), null, null, null)'), /permission denied/);
+    await db.pg.exec('reset role');
+  }
+});
+
+/* ---------- Çıkış / hesap değişimi: app/actions.ts deviceIO.remove ile aynı SQL ---------- */
+
+test('cihaz kaydı silme: yalnızca bu cihaz (id veya endpoint); aynı adminin diğer cihazları ve diğer adminler korunur; keep kuralı', async () => {
+  const db = await setup();
+  const a1 = await db.admin('admin');
+  const a2 = await db.admin('admin2');
+  const add = async (admin: number, endpoint: string) =>
+    Number((await db.one('insert into push_subscriptions (admin_id, endpoint, p256dh, auth) values ($1, $2, $3, $4) returning id', [admin, endpoint, key('a'), AUTH])).id);
+  const phone = await add(a1, 'https://web.push.apple.com/a1-telefon');
+  await add(a1, 'https://fcm.googleapis.com/fcm/send/a1-tablet');
+  const other = await add(a2, 'https://fcm.googleapis.com/fcm/send/a2-telefon');
+  const left = async () => (await db.pg.query<{ endpoint: string }>('select endpoint from push_subscriptions order by 1')).rows.map((r) => r.endpoint);
+  // deviceIO.remove: delete ... where id = $1 [and admin_id <> keep]; delete ... where endpoint = $1 [and admin_id <> keep]
+  const remove = async (ref: { id: number | null; endpoint: string | null; keep: number | null }) => {
+    const keep = ref.keep === null ? '' : ` and admin_id <> ${ref.keep}`;
+    if (ref.id !== null) await db.pg.query(`delete from push_subscriptions where id = $1${keep}`, [ref.id]);
+    if (ref.endpoint !== null) await db.pg.query(`delete from push_subscriptions where endpoint = $1${keep}`, [ref.endpoint]);
+  };
+  // Aynı admin tekrar giriş yapar: korunur.
+  await remove({ id: phone, endpoint: null, keep: a1 });
+  assert.equal((await left()).length, 3);
+  // Admin 2 aynı telefonda giriş yapar: admin 1'in o telefondaki kaydı silinir, tableti ve admin 2 korunur.
+  await remove({ id: phone, endpoint: null, keep: a2 });
+  assert.deepEqual(await left(), ['https://fcm.googleapis.com/fcm/send/a1-tablet', 'https://fcm.googleapis.com/fcm/send/a2-telefon']);
+  // Admin 2 çıkış yapar (cihaz çerezi yok, yalnızca tarayıcı endpoint'i): yalnızca o kayıt.
+  await remove({ id: null, endpoint: 'https://fcm.googleapis.com/fcm/send/a2-telefon', keep: null });
+  assert.deepEqual(await left(), ['https://fcm.googleapis.com/fcm/send/a1-tablet']);
+  // Bekleyen temizlik tekrar denenir: zaten silinmiş kayıt hata vermez (idempotent).
+  await remove({ id: other, endpoint: 'https://fcm.googleapis.com/fcm/send/a2-telefon', keep: null });
+  assert.deepEqual(await left(), ['https://fcm.googleapis.com/fcm/send/a1-tablet']);
+});

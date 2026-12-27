@@ -165,7 +165,7 @@ Geri dönüş: sorun olursa Vercel → Deployments → önceki deployment → **
 Bu migration yalnızca **ekler**; mevcut tablolara, fonksiyonlara ve verilere dokunmaz, tekrar çalıştırılması güvenlidir:
 
 - `push_subscriptions` tablosu: adminlerin cihaz abonelikleri (`id`, `admin_id` → `admins`, benzersiz `endpoint`, `p256dh`, `auth`, `created_at`, `updated_at`, `last_success_at`). RLS açık, politika yok; `anon` ve `authenticated` (oyuncular, ziyaretçiler) hiçbir satıra erişemez, yalnızca sunucu (`service_role`) okur/yazar. Admin silinirse abonelikleri de silinir.
-- `roster_snapshot`, `save_roster_event` ve `set_attendance_event` fonksiyonları: mevcut `save_roster` (7 parametre) ve `set_attendance` fonksiyonlarını **aynı işlemde ve aynı maç kilidiyle** çağırıp işlemden önceki ve sonraki kadro sayılarını döndürür. Bildirim kararı bu sayılardan verilir (eşzamanlı işlemler sıraya girer, her işlem kendi gerçek önceki/sonraki durumunu görür). Yalnızca `service_role` çalıştırabilir.
+- `roster_snapshot`, `save_roster_event`, `set_attendance_event` ve `create_match_event` fonksiyonları: mevcut `save_roster` (7 parametre), `set_attendance` ve `create_match` fonksiyonlarını **aynı işlemde ve aynı maç kilidiyle** çağırıp işlemden önceki ve sonraki kadro sayılarını döndürür. Bildirim kararı bu sayılardan verilir (eşzamanlı işlemler sıraya girer, her işlem kendi gerçek önceki/sonraki durumunu görür). Yalnızca `service_role` çalıştırabilir.
 - `save_roster` ve `set_attendance` **değişmez**: şu an yayında olan sürüm migration'dan sonra aynen çalışır.
 
 Migration öncesi kontrol (SQL Editor, yalnızca okur):
@@ -187,7 +187,7 @@ Sıra:
 
    ```sql
    select
-     (select count(*) from pg_proc where proname in ('roster_snapshot', 'save_roster_event', 'set_attendance_event')) as yeni_fonksiyon, -- 3
+     (select count(*) from pg_proc where proname in ('roster_snapshot', 'save_roster_event', 'set_attendance_event', 'create_match_event')) as yeni_fonksiyon, -- 4
      (select relrowsecurity from pg_class where relname = 'push_subscriptions') as rls,                                             -- true
      has_table_privilege('anon', 'push_subscriptions', 'select') as anon_erisimi,                                                  -- false
      has_function_privilege('anon', 'set_attendance_event(bigint, bigint, boolean)', 'execute') as anon_fonksiyon,                 -- false
@@ -448,12 +448,14 @@ Bildirim, işlem veritabanına **başarıyla kaydedildikten sonra**, tüm aktif 
 | Olay | Ne zaman | Bildirim metni (örnek) |
 | --- | --- | --- |
 | Oyuncu gelemeyecek | Oyuncu "Bu maça gelemeyeceğim" dedi ve durumu gerçekten değişti | ❌ Ahmet Yılmaz gelemeyeceğini bildirdi.<br>🔵 Mavi: 6/7 · 🟠 Turuncu: 7/7<br>⚠️ 1 oyuncuya ihtiyaç var. (kadro hâlâ tamsa bu satır yok) |
-| Kadrolar tamamlandı | Admin kaydıyla kadro eksikten 7+7'ye geçti (ilk kez veya eksiklikten sonra yeniden) | ✅ Kadrolar tamamlandı!<br>🔵 Mavi: 7/7 · 🟠 Turuncu: 7/7<br>📅 23 Aralık Çarşamba, 22.00 |
+| Kadrolar tamamlandı | Admin kaydıyla kadro eksikten 7+7'ye geçti (ilk kez veya eksiklikten sonra yeniden) **veya** önceki maçın kadrosu kopyalanarak oluşturulan yeni (gelecek tarihli) maç 7+7 başladı | ✅ Kadrolar tamamlandı!<br>🔵 Mavi: 7/7 · 🟠 Turuncu: 7/7<br>📅 23 Aralık Çarşamba, 22.00 |
 | Kadroda eksiklik | Admin kaydıyla tam kadro (7+7) eksik hale geldi | ⚠️ Kadroda eksiklik oluştu!<br>🔵 Mavi: 6/7 · 🟠 Turuncu: 7/7<br>1 oyuncuya ihtiyaç var. |
 
-Bildirim **gönderilmeyen** durumlar: başarısız veya reddedilen işlem (ör. eski ekranla kayıt), kaydedilmemiş ekran değişikliği, aynı işlemin tekrarı (oyuncu zaten gelemeyecekse), "Tekrar katılabilirim", iki takım da dolu kalırken yapılan takım değişikliği veya yedek ekleme, eksik kadroda ekleme/çıkarma, iptal edilmiş, tamamlanmış veya başlamış maç, kadro kopyalanarak yeni maç oluşturulması (bir "geçiş" değildir), tarih değişikliği, iptal/yeniden planlama ve sonuç girişi. Oyuncunun gelemeyeceğini bildirmesi kadroda eksiklik de yaratırsa **tek** bildirim gider (yukarıdaki ilk satırdaki "⚠️ … oyuncuya ihtiyaç var." satırıyla). Projede ayrı bir "katılım isteği" akışı olmadığı için böyle bir bildirim de yoktur.
+Bildirim **gönderilmeyen** durumlar: başarısız veya reddedilen işlem (ör. eski ekranla kayıt), kaydedilmemiş ekran değişikliği, aynı işlemin tekrarı (oyuncu zaten gelemeyecekse), "Tekrar katılabilirim", iki takım da dolu kalırken yapılan takım değişikliği veya yedek ekleme, eksik kadroda ekleme/çıkarma, iptal edilmiş, tamamlanmış veya başlamış maç, kopyalanan kadronun eksik kalması (ör. bir oyuncu pasif), kadrosuz yeni maç, oyuncunun aktif/pasif yapılması (kadro sayıları değişmez), tarih değişikliği, iptal/yeniden planlama ve sonuç girişi. Oyuncunun gelemeyeceğini bildirmesi kadroda eksiklik de yaratırsa **tek** bildirim gider (yukarıdaki ilk satırdaki "⚠️ … oyuncuya ihtiyaç var." satırıyla). Projede ayrı bir "katılım isteği" akışı olmadığı için böyle bir bildirim de yoktur.
 
 Bildirime dokununca ilgili maçın sayfası (`/mac/<id>`) açılır; uygulama zaten açıksa o pencere öne gelir.
+
+**Bilerek bildirim üretmeyen 7+7 yolları:** kadro sayılarını değiştirmeyen ama maçı yeniden "canlı" yapan işlemler bildirim göndermez: iptal edilmiş 7+7 maçın yeniden planlanması (İptal Et → Yeniden Planla) ve başlamış bir maçın tarihinin ileriye alınması. Kadro değişmediği için "Kadrolar tamamlandı!" yanıltıcı olurdu. Veritabanında elle (SQL Editor) yapılan değişiklikler ve eski uygulama sürümünün 5 parametreli `save_roster` çağrısı da bildirim üretmez.
 
 ### 16.2. VAPID anahtarlarını üretme (bir kez, kendi bilgisayarınızda)
 
@@ -512,7 +514,7 @@ Android'de kurulum gerekmez: Chrome'da siteyi açın, admin olarak giriş yapın
 4. Yedeği takıma alıp kaydedin: "✅ Kadrolar tamamlandı!" yeniden gelmeli. İki takım arasında oyuncu değiştirip kaydedin: bildirim gelmemeli. Bir oyuncuyu yedeğe alıp kaydedin: "⚠️ Kadroda eksiklik oluştu!" gelmeli.
 5. Bir adminin ikinci cihazı varsa (ör. iPad) orada da etkinleştirin; olay bildirimleri iki cihaza da gelmeli.
 6. Bir cihazda **Bildirimleri Kapat**: o cihaza artık bildirim gelmemeli, diğerlerine gelmeye devam etmeli.
-7. Hesabım → **Çıkış Yap**: o cihazın aboneliği silinir; aynı cihazda başka admin giriş yapıp etkinleştirirse cihaz o admine geçer.
+7. Hesabım → **Çıkış Yap**: önce tarayıcı aboneliği bırakılır, sonra o cihazın kaydı sunucudan silinir; diğer cihazlarınız ve diğer adminler etkilenmez. Aynı cihazda başka bir admin veya oyuncu giriş yaparsa önceki adminin o cihazdaki kaydı da silinir (aynı admin tekrar girerse korunur).
 
 Supabase'de abonelikleri görmek için (yalnızca sayı, adres gösterilmez):
 
@@ -531,7 +533,8 @@ from admins a left join push_subscriptions s on s.admin_id = a.id group by a.use
 | "Bildirim izni reddedildi" | Telefon/tarayıcı ayarlarından site için bildirim iznini açın (16.5/16.6), sayfayı yenileyin. |
 | Test başarılı ama bildirim görünmüyor | Odak/Rahatsız Etmeyin, bildirim özeti, pil tasarrufu. iPhone'da Ayarlar → Bildirimler → Şehri Naz → "Bildirimlere İzin Ver" açık olmalı. |
 | "…aboneliği geçersiz olmuş" | Push servisi cihazı artık tanımıyor (izin kapatıldı, uygulama silindi, uzun süre kullanılmadı). **Bildirimleri Etkinleştir** ile yeniden ekleyin. |
-| Etkinleştirdikten sonra "kapalı" görünüyor | Bu cihaz başka bir admine geçmiş veya çıkış yapılmış olabilir. Yeniden etkinleştirin. |
+| Etkinleştirdikten sonra "kapalı" görünüyor | Bu cihaz başka bir admine geçmiş, çıkış yapılmış veya aynı cihazda başka bir hesapla giriş yapılmış olabilir. Yeniden etkinleştirin. |
+| "Bu cihazın admin bildirim kaydı sunucudan silinemedi" uyarısı | Çıkış sırasında veritabanına ulaşılamadı. Çıkış tamamlandı; silinecek kayıt bilgisi bu tarayıcıda saklanır ve her sayfa açılışında otomatik tekrar denenir. **Tekrar Dene**'ye basın; bağlantı düzelince uyarı kaybolur. Beklerken bildirimleri telefon/tarayıcı ayarlarından bu site için kapatabilirsiniz. |
 | Bildirim hiç gelmiyor | Vercel → Logs'ta "Bildirim gönderilemedi (alan-adı, kod)" satırlarına bakın. 403/400: VAPID anahtarları değişmiş olabilir (cihazda yeniden etkinleştirin). |
 
 Gizlilik: loglara yalnızca push servisinin alan adı ve durum kodu yazılır; cihaz adresi, anahtar, telefon numarası veya bildirim içeriği yazılmaz.
@@ -546,6 +549,7 @@ Gizlilik: loglara yalnızca push servisinin alan adı ve durum kodu yazılır; c
   drop table if exists push_subscriptions;
   drop function if exists save_roster_event(bigint, bigint[], bigint[], bigint[], bigint[], boolean, bigint);
   drop function if exists set_attendance_event(bigint, bigint, boolean);
+  drop function if exists create_match_event(timestamptz, bigint, bigint, bigint[]);
   drop function if exists roster_snapshot(bigint);
   ```
 
@@ -554,10 +558,18 @@ Gizlilik: loglara yalnızca push servisinin alan adı ve durum kodu yazılır; c
 ### 16.10. Güvenlik ve sınırlamalar
 
 - Abonelik işlemleri (etkinleştir, kapat, durum, test) yalnızca admin oturumuyla çalışır; abonelik her zaman **oturumdaki admine** yazılır, istemciden admin kimliği alınmaz. Cihaz adresi yalnızca bilinen push servislerinden (Apple, Google FCM, Mozilla, Microsoft) olabilir; sunucu başka adreslere istek atmaz (SSRF önlemi).
-- Pasif adminlere bildirim gönderilmez; silinen adminin abonelikleri de silinir. Çıkış yapınca o cihazın aboneliği silinir (imzalı, `HttpOnly` cihaz çerezi ile).
+- Pasif adminlere bildirim gönderilmez; silinen adminin abonelikleri de silinir.
+- **Çıkış:** önce tarayıcıdaki abonelik bırakılır (`unsubscribe`, en fazla birkaç saniye beklenir), sonra o cihazın kaydı sunucudan imzalı `HttpOnly` cihaz çerezindeki id **ve** tarayıcının bildirdiği adresle silinir. Yalnızca bu cihazın kaydı silinir; aynı adminin diğer cihazları ve diğer adminler etkilenmez. Push servisi veya veritabanı geçici olarak çalışmasa da çıkış her zaman tamamlanır.
+- **Silinemezse:** silinecek kayıt bilgisi kaybolmaz; imzalı `HttpOnly` bir çerezde (`bildirim_sil`, 30 gün) saklanır ve sayfa açılışında, girişte ve çıkışta yeniden denenir. Kullanıcı her sayfada uyarı ve **Tekrar Dene** düğmesi görür. Tarayıcı aboneliği bırakılabildiyse push servisi o adrese artık bildirim iletmez (sunucudaki kayıt sonraki gönderimde 404/410 ile kendiliğinden silinir).
+- **Hesap değişimi:** aynı cihazda başka bir admin giriş yaparsa önceki adminin o cihazdaki kaydı silinir. Oyuncu girişi yapılırsa, cihazda o adminin oturumu hâlâ açık değilse admin kaydı silinir (admin oturumu 12 saatte dolduktan sonra aynı cihazda oyuncu olarak giren admin bildirimleri yeniden etkinleştirmelidir). Aynı admin tekrar giriş yaparsa kayıt korunur. Normal kullanımda bildirimler arka planda gelmeye devam eder; sitenin açık kalması veya oturumun açık olması gerekmez.
 - Bildirim içeriği yalnızca oyuncu adı ve takım sayılarıdır; telefon numarası, şifre veya anahtar içermez. İçerik push servisine şifreli (aes128gcm) gider.
 - Servis çalışanı yalnızca bildirimi gösterir ve dokununca siteyi açar. Hiçbir sayfa, veri veya API yanıtı önbelleğe alınmaz; yeni sürüm yayınlanınca eski kod çalışmaya devam etmez (`/sw.js` önbelleksiz sunulur).
 - Gönderim, işlemin yanıtı döndükten sonra Next.js `after()` ile yapılır (Vercel istek ömrünü bunun için uzatır). Bildirim gönderilemese bile işlem geri alınmaz ve kullanıcıya hata gösterilmez. Her istek en fazla 5 saniye bekler; geçici hata (429, 5xx, ağ) bir kez yeniden denenir; 404/410 dönen abonelik silinir.
 - **En iyi çaba (best-effort):** sunucu tarafı yeniden deneme kuyruğu yoktur. Push servisine ulaşılamazsa o bildirim kaybolabilir. Kapalı veya çevrimdışı telefona bildirim en fazla 6 saat bekletilir. Teslim ve gösterim tamamen Apple/Google servislerine ve telefon ayarlarına bağlıdır; site bildirimin görüldüğünü doğrulayamaz.
 - Aynı olay için tek bildirim: kararlar veritabanında işlemle aynı anda verilir; tekrar gönderim veya reddedilen işlem bildirim üretmez. Push servisi aynı olayın bekleyen kopyasını değiştirir (`Topic`), cihaz aynı etiketli bildirimi tek gösterir.
+- **Kaçınılmaz sınırlamalar (çıkış):**
+  - Çıkıştan hemen önce gönderilmiş bildirim (push servisine iletilmiş veya kapalı telefon için en fazla 6 saat bekletilen) geri çağrılamaz. Tarayıcı aboneliği bırakılamadıysa böyle bir bildirim çıkıştan sonra yine de görünebilir.
+  - Çıkışla aynı anda başlamış bir gönderim (alıcı listesi çıkıştan önce okunmuş) o cihaza bir bildirim daha iletebilir.
+  - JavaScript kapalıyken çıkışta tarayıcı aboneliği bırakılamaz; yalnızca sunucu kaydı silinir.
+  - Çerezler silinmişse veya başka bir tarayıcı kullanılmışsa çıkış o cihazın kaydını bulamayabilir. Bu durumda bildirim ayarları ekranından **Bildirimleri kapat** kullanılabilir, ya da site için bildirim izni telefon ayarlarından kapatılabilir.
 - Gelecekte oyuncu bildirimleri eklenmek istenirse aynı tablo ve servis çalışanı genişletilebilir; bu PR'da yoktur.

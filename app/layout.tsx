@@ -1,7 +1,9 @@
 import type { Metadata, Viewport } from 'next';
+import { retryPushCleanup } from '@/app/actions';
 import { Nav } from '@/components/client';
+import { PushCleanupNotice } from '@/components/push';
 import { BallIcon } from '@/components/ui';
-import { getViewer } from '@/lib/session';
+import { getViewer, pendingCleanup } from '@/lib/session';
 import './globals.css';
 
 export const metadata: Metadata = {
@@ -17,6 +19,8 @@ export const viewport: Viewport = { width: 'device-width', initialScale: 1, view
 export default async function RootLayout({ children }: LayoutProps<'/'>) {
   const viewer = await getViewer();
   const loggedIn = Boolean(viewer.playerId || viewer.admin);
+  // Çıkışta silinemeyen cihaz bildirim kaydı varsa uyarı + otomatik tekrar deneme (her sayfada).
+  const cleanupPending = (await pendingCleanup()).length > 0;
   return (
     <html lang="tr">
       <body className="min-h-dvh bg-surface text-gray-900">
@@ -29,7 +33,10 @@ export default async function RootLayout({ children }: LayoutProps<'/'>) {
             {loggedIn && <Nav />}
           </div>
         </header>
-        <main className="safe-x mx-auto max-w-3xl space-y-4 pt-4 pb-[max(1.5rem,env(safe-area-inset-bottom))]">{children}</main>
+        <main className="safe-x mx-auto max-w-3xl space-y-4 pt-4 pb-[max(1.5rem,env(safe-area-inset-bottom))]">
+          {cleanupPending && <PushCleanupNotice retry={retryPushCleanup} />}
+          {children}
+        </main>
       </body>
     </html>
   );

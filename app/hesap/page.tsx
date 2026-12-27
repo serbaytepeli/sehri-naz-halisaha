@@ -1,5 +1,6 @@
 import { logout, playerLogin } from '@/app/actions';
 import { Form } from '@/components/client';
+import { LogoutButton } from '@/components/push';
 import { db, must } from '@/lib/db';
 import { fullName } from '@/lib/utils';
 import { getViewer } from '@/lib/session';
@@ -16,9 +17,7 @@ export default async function AccountPage() {
         <h1 className="text-xl font-bold">Hesabım</h1>
         {player && <p>Hoş geldin, <strong>{fullName(player)}</strong>.</p>}
         {viewer.admin && <p className="text-sm text-gray-600">Admin olarak giriş yaptınız.</p>}
-        <form action={logout}>
-          <button className="btn-light w-full">Çıkış Yap</button>
-        </form>
+        <LogoutButton logout={logout} />
       </div>
     );
   }

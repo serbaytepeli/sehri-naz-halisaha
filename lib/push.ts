@@ -166,3 +166,55 @@ const host = (endpoint: string) => {
     return '?';
   }
 };
+
+/* ---------- Cihaz kaydını kaldırma (çıkış, hesap değişimi) ---------- */
+
+/**
+ * Silinecek bu cihaz kaydı: imzalı cihaz çerezindeki id ve/veya tarayıcının bildirdiği endpoint.
+ * keep: bu admine ait kayıt korunur (aynı admin tekrar giriş yaptı); null: koşulsuz silinir (çıkış).
+ */
+export type DeviceRef = { id: number | null; endpoint: string | null; keep: number | null };
+
+export type DeviceIO = {
+  /** Önceki başarısız temizlikler (imzalı çerez). */
+  pending(): Promise<DeviceRef[]>;
+  /** Veritabanından siler; hata fırlatabilir (veritabanına ulaşılamadı). */
+  remove(ref: DeviceRef): Promise<void>;
+  /** Kalan (silinemeyen) kayıtları saklar; boş liste: temizlik tamam. */
+  savePending(refs: DeviceRef[]): Promise<void>;
+};
+
+/** Çerez boyutu sınırlı: en fazla bu kadar bekleyen kayıt saklanır (en yenileri). */
+export const MAX_PENDING = 3;
+
+/**
+ * Bekleyen temizlikleri ve (varsa) yeni kaydı silmeyi dener. Hata fırlatmaz: silinemeyen kayıt bilgisi
+ * kaybolmaz, bekleyen listede kalır ve sonraki istekte (sayfa açılışı, giriş, çıkış) yeniden denenir.
+ * Dönüş: true = silinmesi gereken kayıt kalmadı.
+ */
+export async function releaseDevice(io: DeviceIO, extra: DeviceRef | null): Promise<boolean> {
+  const before = await io.pending();
+  const todo = extra && (extra.id !== null || extra.endpoint !== null) ? [...before, extra] : before;
+  if (!todo.length) return true; // silinecek kayıt yok: veritabanına gidilmez
+  const left: DeviceRef[] = [];
+  for (const ref of todo) {
+    try {
+      await io.remove(ref);
+    } catch {
+      left.push(ref);
+    }
+  }
+  if (left.length || before.length) await io.savePending(left.slice(-MAX_PENDING));
+  return left.length === 0;
+}
+
+/** Çerezden okunan bekleyen listeyi doğrular (bilinmeyen/hatalı alan atılır). */
+export function parsePending(input: unknown): DeviceRef[] {
+  if (!Array.isArray(input)) return [];
+  const int = (v: unknown) => (Number.isSafeInteger(v) && (v as number) > 0 ? (v as number) : null);
+  return input
+    .map((r) => (r && typeof r === 'object' ? (r as Record<string, unknown>) : {}))
+    .map((r) => ({ id: int(r.id), endpoint: validEndpoint(r.endpoint) ? r.endpoint : null, keep: int(r.keep) }))
+    .filter((r) => r.id !== null || r.endpoint !== null)
+    .slice(-MAX_PENDING);
+}

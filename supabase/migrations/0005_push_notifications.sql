@@ -1,7 +1,7 @@
 -- 0005: Adminler için Web Push bildirimleri (iOS/iPadOS ana ekran uygulaması ve Android Chrome).
--- Yalnızca EKLER: yeni bir tablo ve üç yeni fonksiyon. Mevcut tablolara, fonksiyonlara ve verilere dokunmaz;
+-- Yalnızca EKLER: yeni bir tablo ve dört yeni fonksiyon. Mevcut tablolara, fonksiyonlara ve verilere dokunmaz;
 -- tekrar çalıştırılması güvenlidir. Şu an yayında olan uygulama sürümü bu migration'dan sonra aynen çalışır
--- (save_roster ve set_attendance değişmez). Uygulamanın yeni sürümü yayınlanmadan ÖNCE çalıştırılmalıdır.
+-- (save_roster, set_attendance ve create_match değişmez). Uygulamanın yeni sürümü yayınlanmadan ÖNCE çalıştırılmalıdır.
 
 -- 1) Admin cihaz abonelikleri. Bir admin birden fazla cihaz ekleyebilir; aynı cihaz (endpoint) yalnızca bir kez kayıtlıdır.
 --    admin_id her zaman sunucudaki admin oturumundan yazılır (istemciden alınmaz). Admin silinirse abonelikleri de silinir;
@@ -74,14 +74,27 @@ begin
   return jsonb_build_object('team', v_team, 'from', v_from, 'name', v_name, 'before', v_before, 'after', roster_snapshot(p_match));
 end $$;
 
+-- 5) Maç oluşturma + yeni maçın kadro özeti. Mevcut create_match'i AYNI işlemde çağırır (aynı kurallar ve kopyalama
+--    kontrolleri). Önceki maçın kadrosu kopyalanıp yeni maç 7+7 başladıysa uygulama "Kadrolar tamamlandı!" gönderir.
+create or replace function create_match_event(p_date timestamptz, p_copy_from bigint, p_source_version bigint, p_source_players bigint[])
+returns jsonb language plpgsql as $$
+declare
+  v_id bigint;
+begin
+  v_id := create_match(p_date, p_copy_from, p_source_version, p_source_players);
+  return jsonb_build_object('id', v_id, 'after', roster_snapshot(v_id));
+end $$;
+
 -- Yetkiler: yalnızca sunucu (service_role).
 revoke execute on function
   roster_snapshot(bigint),
   save_roster_event(bigint, bigint[], bigint[], bigint[], bigint[], boolean, bigint),
-  set_attendance_event(bigint, bigint, boolean)
+  set_attendance_event(bigint, bigint, boolean),
+  create_match_event(timestamptz, bigint, bigint, bigint[])
 from public, anon, authenticated;
 grant execute on function
   roster_snapshot(bigint),
   save_roster_event(bigint, bigint[], bigint[], bigint[], bigint[], boolean, bigint),
-  set_attendance_event(bigint, bigint, boolean)
+  set_attendance_event(bigint, bigint, boolean),
+  create_match_event(timestamptz, bigint, bigint, bigint[])
 to service_role;

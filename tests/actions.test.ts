@@ -8,7 +8,8 @@ import { test } from 'node:test';
 
 const SOURCE = readFileSync(new URL('../app/actions.ts', import.meta.url), 'utf8');
 // setAttendance oyuncu işlemidir: kendi oturumundaki oyuncu için çalışır (aşağıdaki ayrı test).
-const PUBLIC = ['playerLogin', 'adminLogin', 'logout', 'setAttendance'];
+// retryPushCleanup: yalnızca bu cihazın imzalı bekleyen temizlik çerezindeki kayıtları siler (çıkıştan sonra oturum yoktur).
+const PUBLIC = ['playerLogin', 'adminLogin', 'logout', 'setAttendance', 'retryPushCleanup'];
 
 test('oyuncu admin işlemi yapamaz: tüm admin action\'ları sunucuda admin() kontrolünden geçer', () => {
   const actions = [...SOURCE.matchAll(/export async function (\w+)\(/g)].map((m) => m[1]);

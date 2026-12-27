@@ -1,7 +1,9 @@
 'use client';
 
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useRouter } from 'next/navigation';
+import { startTransition, useEffect, useState, useSyncExternalStore } from 'react';
 import type { State } from '@/app/actions';
+import { currentSubscription, unsubscribeThisDevice } from '@/lib/push-browser';
 
 type Status = 'loading' | 'unconfigured' | 'install' | 'unsupported' | 'denied' | 'off' | 'on';
 type Action = (input: unknown) => Promise<State>;
@@ -48,11 +50,6 @@ function keyBytes(key: string): Uint8Array<ArrayBuffer> {
 }
 const sameKey = (a: ArrayBuffer | null, b: Uint8Array) => !!a && a.byteLength === b.length && new Uint8Array(a).every((x, i) => x === b[i]);
 
-/** Bu cihazdaki mevcut abonelik (servis çalışanı yoksa kayıt yapılmaz, izin istenmez). */
-async function currentSubscription(): Promise<PushSubscription | null> {
-  const reg = await navigator.serviceWorker.getRegistration('/');
-  return (await reg?.pushManager.getSubscription()) ?? null;
-}
 
 /**
  * Admin bildirim ayarları. İzin yalnızca "Bildirimleri Etkinleştir" düğmesine dokununca istenir (sayfa açılışında asla).
@@ -222,5 +219,84 @@ export function PushSettings({ publicKey, save, remove, status, test }: { public
         ) : null}
       </p>
     </section>
+  );
+}
+
+/**
+ * Çıkış düğmesi. JavaScript varsa: önce tarayıcı aboneliği bırakılır, sonra sunucu kaydı silinir ve oturum kapatılır.
+ * JavaScript yoksa form doğrudan gönderilir (sunucu cihaz çereziyle siler).
+ */
+export function LogoutButton({ logout }: { logout: (input?: unknown) => Promise<void> }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(false);
+  return (
+    <form
+      action={logout}
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (busy) return;
+        setBusy(true);
+        setError(false);
+        startTransition(async () => {
+          const endpoint = await unsubscribeThisDevice();
+          try {
+            await logout({ endpoint }); // başarılıysa /hesap sayfasına yönlendirir
+          } catch {
+            setError(true); // sunucuya ulaşılamadı: oturum açık kalır, tekrar denenebilir
+            setBusy(false);
+          }
+        });
+      }}
+    >
+      <button className="btn-light w-full" disabled={busy}>
+        {busy ? 'Çıkış yapılıyor…' : 'Çıkış Yap'}
+      </button>
+      <p role="status" aria-live="polite" className="mt-2 text-sm empty:hidden">
+        {error && <span className="font-medium text-red-600">Çıkış yapılamadı. Bağlantınızı kontrol edip tekrar deneyin.</span>}
+      </p>
+    </form>
+  );
+}
+
+/**
+ * Çıkışta veya hesap değişiminde bu cihazın bildirim kaydı sunucudan silinemediyse (veritabanına ulaşılamadı):
+ * açılışta bir kez otomatik, sonra "Tekrar Dene" ile yeniden denenir. Silinecek kayıt bilgisi imzalı çerezde saklıdır.
+ */
+export function PushCleanupNotice({ retry }: { retry: () => Promise<{ ok: boolean }> }) {
+  const router = useRouter();
+  const [state, setState] = useState<'trying' | 'failed' | 'done'>('trying');
+  const attempt = () =>
+    retry().then(
+      (r) => {
+        setState(r.ok ? 'done' : 'failed');
+        if (r.ok) router.refresh();
+      },
+      () => setState('failed'),
+    );
+  useEffect(() => {
+    void attempt();
+    // Yalnızca açılışta bir kez.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  if (state === 'done') return null;
+  return (
+    <div role="alert" className="card space-y-2 border border-amber-300 bg-amber-50 text-sm text-amber-900">
+      <p className="font-semibold">⚠️ Bu cihazın admin bildirim kaydı sunucudan silinemedi.</p>
+      <p>
+        Çıkış yapıldı, ancak bu cihaza kadro bildirimleri gelmeye devam edebilir. Kayıt bilgisi saklandı; bağlantı düzelince
+        otomatik olarak tekrar denenir. İsterseniz telefon veya tarayıcı ayarlarından bu site için bildirim iznini kapatabilirsiniz.
+      </p>
+      <button
+        type="button"
+        className="btn-light w-full"
+        disabled={state === 'trying'}
+        onClick={() => {
+          setState('trying');
+          void attempt();
+        }}
+      >
+        {state === 'trying' ? 'Deneniyor…' : 'Tekrar Dene'}
+      </button>
+    </div>
   );
 }
