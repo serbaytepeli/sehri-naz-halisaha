@@ -238,14 +238,15 @@ export function CalibrationEditor(props: CalibrationProps) {
       <Form action={calibratePlayer} className="space-y-4">
         <CalibrationFields key={props.version} {...props} />
       </Form>
-      {hasOverride && (
-        <Form action={calibratePlayer} confirm="Bu oyuncunun tüm kalibrasyonları kaldırılacak ve oyuncunun kendi değerleri geri gelecek. Emin misiniz?">
-          <input type="hidden" name="id" value={props.playerId} />
-          <input type="hidden" name="version" value={props.version} />
-          <input type="hidden" name="reset" value="1" />
-          <button className="btn-light w-full">Tüm Kalibrasyonları Sıfırla</button>
-        </Form>
-      )}
+      {/* Form her zaman görünür: sıfırlama sonrası başarı mesajı kaybolmaz; kalibrasyon yoksa düğme pasif. */}
+      <Form action={calibratePlayer} confirm="Bu oyuncunun tüm kalibrasyonları kaldırılacak ve oyuncunun kendi değerleri geri gelecek. Emin misiniz?">
+        <input type="hidden" name="id" value={props.playerId} />
+        <input type="hidden" name="version" value={props.version} />
+        <input type="hidden" name="reset" value="1" />
+        <button className="btn-light w-full" disabled={!hasOverride}>
+          Tüm Kalibrasyonları Sıfırla
+        </button>
+      </Form>
     </div>
   );
 }
