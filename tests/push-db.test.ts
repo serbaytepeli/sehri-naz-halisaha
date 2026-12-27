@@ -264,7 +264,7 @@ test('kopyalama: önceki maçın 7+7 kadrosu yeni maça kopyalanırsa "Kadrolar 
 
 /* ---------- Çıkış / hesap değişimi: app/actions.ts deviceIO.remove ile aynı SQL ---------- */
 
-test('cihaz kaydı silme: yalnızca bu cihaz (id veya endpoint); aynı adminin diğer cihazları ve diğer adminler korunur; keep kuralı', async () => {
+test('cihaz kaydı silme: yalnızca bu cihaz (imzalı id veya sahibiyle endpoint); yetkisiz adres silmez; diğer cihazlar ve adminler korunur', async () => {
   const db = await setup();
   const a1 = await db.admin('admin');
   const a2 = await db.admin('admin2');
@@ -274,22 +274,31 @@ test('cihaz kaydı silme: yalnızca bu cihaz (id veya endpoint); aynı adminin d
   await add(a1, 'https://fcm.googleapis.com/fcm/send/a1-tablet');
   const other = await add(a2, 'https://fcm.googleapis.com/fcm/send/a2-telefon');
   const left = async () => (await db.pg.query<{ endpoint: string }>('select endpoint from push_subscriptions order by 1')).rows.map((r) => r.endpoint);
-  // deviceIO.remove: delete ... where id = $1 [and admin_id <> keep]; delete ... where endpoint = $1 [and admin_id <> keep]
-  const remove = async (ref: { id: number | null; endpoint: string | null; keep: number | null }) => {
+  // deviceIO.remove ile aynı SQL: id (imzalı cihaz çerezi) [and admin_id <> keep];
+  // endpoint YALNIZCA sahibiyle: where endpoint = $1 and admin_id = owner [and admin_id <> keep].
+  type Ref = { id: number | null; endpoint: string | null; owner: number | null; keep: number | null };
+  const remove = async (ref: Ref) => {
     const keep = ref.keep === null ? '' : ` and admin_id <> ${ref.keep}`;
     if (ref.id !== null) await db.pg.query(`delete from push_subscriptions where id = $1${keep}`, [ref.id]);
-    if (ref.endpoint !== null) await db.pg.query(`delete from push_subscriptions where endpoint = $1${keep}`, [ref.endpoint]);
+    if (ref.endpoint !== null && ref.owner !== null)
+      await db.pg.query(`delete from push_subscriptions where endpoint = $1 and admin_id = $2${keep}`, [ref.endpoint, ref.owner]);
   };
+  const A2 = 'https://fcm.googleapis.com/fcm/send/a2-telefon';
+  // Yetkisiz: admin 1 oturumuyla admin 2'nin adresi; oturumsuz (owner yok) adres — hiçbiri silinmez.
+  await remove({ id: null, endpoint: A2, owner: a1, keep: null });
+  await remove({ id: null, endpoint: A2, owner: null, keep: null });
+  await remove({ id: null, endpoint: 'https://web.push.apple.com/a1-telefon', owner: a2, keep: null });
+  assert.equal((await left()).length, 3, 'başka adminin kaydı adresiyle silinemez');
   // Aynı admin tekrar giriş yapar: korunur.
-  await remove({ id: phone, endpoint: null, keep: a1 });
+  await remove({ id: phone, endpoint: null, owner: null, keep: a1 });
   assert.equal((await left()).length, 3);
   // Admin 2 aynı telefonda giriş yapar: admin 1'in o telefondaki kaydı silinir, tableti ve admin 2 korunur.
-  await remove({ id: phone, endpoint: null, keep: a2 });
-  assert.deepEqual(await left(), ['https://fcm.googleapis.com/fcm/send/a1-tablet', 'https://fcm.googleapis.com/fcm/send/a2-telefon']);
-  // Admin 2 çıkış yapar (cihaz çerezi yok, yalnızca tarayıcı endpoint'i): yalnızca o kayıt.
-  await remove({ id: null, endpoint: 'https://fcm.googleapis.com/fcm/send/a2-telefon', keep: null });
+  await remove({ id: phone, endpoint: null, owner: null, keep: a2 });
+  assert.deepEqual(await left(), ['https://fcm.googleapis.com/fcm/send/a1-tablet', A2]);
+  // Admin 2 çıkış yapar (cihaz çerezi kayıp, doğrulanmış oturum + kendi adresi): yalnızca o kayıt.
+  await remove({ id: null, endpoint: A2, owner: a2, keep: null });
   assert.deepEqual(await left(), ['https://fcm.googleapis.com/fcm/send/a1-tablet']);
   // Bekleyen temizlik tekrar denenir: zaten silinmiş kayıt hata vermez (idempotent).
-  await remove({ id: other, endpoint: 'https://fcm.googleapis.com/fcm/send/a2-telefon', keep: null });
+  await remove({ id: other, endpoint: A2, owner: a2, keep: null });
   assert.deepEqual(await left(), ['https://fcm.googleapis.com/fcm/send/a1-tablet']);
 });

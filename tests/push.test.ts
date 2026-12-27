@@ -9,6 +9,7 @@ import { generateRequestDetails, generateVAPIDKeys } from 'web-push';
 import { unsubscribeThisDevice } from '../lib/push-browser.ts';
 import {
   deliver,
+  logoutRef,
   MAX_PENDING,
   parsePending,
   parseSubscription,
@@ -280,17 +281,20 @@ test('abonelik işlemleri yalnızca admin; admin id oturumdan, cihaz işlemleri 
 
 /** Sahte veritabanı + bekleyen temizlik çerezi. fail: true iken her silme hata verir (veritabanına ulaşılamıyor). */
 function fakeDevices(rows: { id: number; admin: number; endpoint: string }[]) {
-  const state = { rows: [...rows], pending: [] as DeviceRef[], fail: false, calls: 0 };
+  const state = { rows: rows.map((r) => ({ ...r })), pending: [] as DeviceRef[], fail: false, calls: 0 };
   const io: DeviceIO = {
     pending: async () => state.pending,
     savePending: async (refs) => {
       state.pending = refs;
     },
-    // app/actions.ts deviceIO.remove ile aynı kural: id ve/veya endpoint; keep adminine ait satır korunur.
+    // app/actions.ts deviceIO.remove ile aynı kural (statik testle eşlenir): id (imzalı çerez) veya
+    // endpoint + admin_id = owner (doğrulanmış oturumun kendi kaydı); keep adminine ait satır korunur.
     remove: async (ref) => {
       state.calls++;
       if (state.fail) throw new Error('veritabanına ulaşılamadı');
-      state.rows = state.rows.filter((r) => !((r.id === ref.id || r.endpoint === ref.endpoint) && r.admin !== ref.keep));
+      const hit = (r: (typeof rows)[number]) =>
+        (ref.id !== null && r.id === ref.id) || (ref.endpoint !== null && ref.owner !== null && r.endpoint === ref.endpoint && r.admin === ref.owner);
+      state.rows = state.rows.filter((r) => !(hit(r) && r.admin !== ref.keep));
     },
   };
   return { state, io, ids: () => state.rows.map((r) => r.id).sort() };
@@ -302,68 +306,110 @@ const ROWS = [
   { id: 3, admin: 20, endpoint: EP('admin2-telefon') }, // başka admin
 ];
 
+test('çıkış yetkisi (logoutRef): endpoint yalnızca doğrulanmış admin oturumuyla ve o adminin kaydına; çerez id tek başına yeterli', () => {
+  // Admin oturumu + cihaz çerezi + endpoint.
+  assert.deepEqual(logoutRef(1, EP('admin1-telefon'), 10), { id: 1, endpoint: EP('admin1-telefon'), owner: 10, keep: null });
+  // Oturum yok (oyuncu, süresi dolmuş admin, anonim): istemci endpoint'i atılır; yalnızca imzalı çerez.
+  assert.deepEqual(logoutRef(1, EP('admin2-telefon'), null), { id: 1, endpoint: null, owner: null, keep: null });
+  assert.deepEqual(logoutRef(null, EP('admin2-telefon'), null), { id: null, endpoint: null, owner: null, keep: null });
+  // Geçersiz/kötü niyetli endpoint ve kimlikler atılır.
+  for (const bad of ['https://evil.example/x', 'http://fcm.googleapis.com/x', 42, { endpoint: EP('x') }, null, undefined])
+    assert.deepEqual(logoutRef(null, bad, 10), { id: null, endpoint: null, owner: null, keep: null });
+  assert.deepEqual(logoutRef(-1 as number, null, 0), { id: null, endpoint: null, owner: null, keep: null });
+});
+
+test('yetkisiz silme engellenir: başka adminin adresi, oturumsuz adres, sahipsiz bekleyen kayıt hiçbir şey silmez', async () => {
+  // Admin 1 çıkışta admin 2'nin cihaz adresini gönderir: sahiplik koşulu (admin_id = 10) tutmaz.
+  const a = fakeDevices(ROWS);
+  assert.equal(await releaseDevice(a.io, logoutRef(null, EP('admin2-telefon'), 10)), true);
+  assert.deepEqual(a.ids(), [1, 2, 3]);
+  // Oturumsuz biri (oyuncu/anonim) bir endpoint gönderir: veritabanına hiç gidilmez.
+  const b = fakeDevices(ROWS);
+  assert.equal(await releaseDevice(b.io, logoutRef(null, EP('admin1-telefon'), null)), true);
+  assert.equal(b.state.calls, 0);
+  assert.deepEqual(b.ids(), [1, 2, 3]);
+  // Bekleyen çerezde sahipsiz endpoint (ör. eski/elle üretilmiş içerik) parsePending'de atılır.
+  assert.deepEqual(parsePending([{ endpoint: EP('admin2-telefon') }, { endpoint: EP('admin2-telefon'), owner: 'x' }]), []);
+  // remove'a sahipsiz endpoint doğrudan verilse bile silinmez (savunma derinliği).
+  const c = fakeDevices(ROWS);
+  await releaseDevice(c.io, { id: null, endpoint: EP('admin2-telefon'), owner: null, keep: null });
+  assert.deepEqual(c.ids(), [1, 2, 3]);
+});
+
 test('çıkış: bu cihazın kaydı silinir; aynı adminin diğer cihazı ve diğer admin etkilenmez', async () => {
   const d = fakeDevices(ROWS);
-  assert.equal(await releaseDevice(d.io, { id: 1, endpoint: EP('admin1-telefon'), keep: null }), true);
+  assert.equal(await releaseDevice(d.io, logoutRef(1, EP('admin1-telefon'), 10)), true);
   assert.deepEqual(d.ids(), [2, 3]);
   assert.deepEqual(d.state.pending, []);
-  // Cihaz çerezi yoksa (ör. çerez silinmiş) tarayıcının bildirdiği endpoint yeterli.
+  // Cihaz çerezi kaybolmuş: admin oturumu doğrulanmışsa kendi kaydı tarayıcının adresiyle bulunur.
   const e = fakeDevices(ROWS);
-  assert.equal(await releaseDevice(e.io, { id: null, endpoint: EP('admin2-telefon'), keep: null }), true);
+  assert.equal(await releaseDevice(e.io, logoutRef(null, EP('admin2-telefon'), 20)), true);
   assert.deepEqual(e.ids(), [1, 2]);
+  // Admin oturumu dolmuş: imzalı cihaz çerezi yeterli.
+  const f = fakeDevices(ROWS);
+  assert.equal(await releaseDevice(f.io, logoutRef(1, EP('admin1-telefon'), null)), true);
+  assert.deepEqual(f.ids(), [2, 3]);
 });
 
 test('çıkış: veritabanı hatasında çıkış engellenmez, silinecek kayıt bilgisi kaybolmaz ve sonra yeniden denenir', async () => {
   const d = fakeDevices(ROWS);
   d.state.fail = true;
-  const ref = { id: 1, endpoint: EP('admin1-telefon'), keep: null };
+  const ref = logoutRef(1, EP('admin1-telefon'), 10);
   assert.equal(await releaseDevice(d.io, ref), false, 'hata fırlatmaz, başarısızlığı bildirir');
-  assert.deepEqual(d.state.pending, [ref], 'bekleyen temizlik olarak saklandı');
+  assert.deepEqual(d.state.pending, [ref], 'yetkisi doğrulanmış haliyle (owner dahil) saklandı');
   assert.deepEqual(d.ids(), [1, 2, 3]);
   // Hâlâ ulaşılamıyor: bilgi korunur, çoğalmaz.
   assert.equal(await releaseDevice(d.io, null), false);
   assert.deepEqual(d.state.pending, [ref]);
-  // Bağlantı düzeldi: sayfa açılışındaki otomatik deneme / "Tekrar Dene" (retryPushCleanup) siler ve listeyi temizler.
+  // Bağlantı düzeldi: sayfa açılışındaki otomatik deneme / "Tekrar Dene" (retryPushCleanup; oturum artık yok) siler.
   d.state.fail = false;
   assert.equal(await releaseDevice(d.io, null), true);
   assert.deepEqual(d.ids(), [2, 3]);
   assert.deepEqual(d.state.pending, []);
+  // Bekleyen kayıt beklerken cihaz başka admine geçtiyse (aynı endpoint, yeni sahip) tekrar deneme onu silmez.
+  const g = fakeDevices(ROWS);
+  g.state.pending = [{ id: null, endpoint: EP('admin1-telefon'), owner: 10, keep: null }];
+  g.state.rows[0].admin = 20;
+  assert.equal(await releaseDevice(g.io, null), true);
+  assert.deepEqual(g.ids(), [1, 2, 3]);
 });
 
 test('bekleyen temizlik: hiçbir şey yoksa veritabanına gidilmez; birden fazla kayıt sınırlı sayıda saklanır', async () => {
   const d = fakeDevices(ROWS);
   assert.equal(await releaseDevice(d.io, null), true);
-  assert.equal(await releaseDevice(d.io, { id: null, endpoint: null, keep: null }), true);
+  assert.equal(await releaseDevice(d.io, logoutRef(null, null, null)), true);
   assert.equal(d.state.calls, 0, 'oyuncu çıkışı gibi kaydı olmayan durumlarda veritabanı kullanılmaz (kesintide uyarı da çıkmaz)');
   d.state.fail = true;
-  for (let i = 1; i <= MAX_PENDING + 2; i++) await releaseDevice(d.io, { id: 100 + i, endpoint: null, keep: null });
+  for (let i = 1; i <= MAX_PENDING + 2; i++) await releaseDevice(d.io, { id: 100 + i, endpoint: null, owner: null, keep: null });
   assert.equal(d.state.pending.length, MAX_PENDING);
   assert.equal(d.state.pending.at(-1)?.id, 100 + MAX_PENDING + 2, 'en yeni kayıt her zaman saklanır');
 });
 
 test('hesap değişimi: aynı cihazda başka admin/oyuncu girerse kayıt silinir; aynı admin tekrar girerse korunur', async () => {
+  const ref = (keep: number | null) => ({ id: 1, endpoint: null, owner: null, keep });
   // Admin 2 giriş yapar (cihaz admin 1'e kayıtlı): silinir.
   const a = fakeDevices(ROWS);
-  assert.equal(await releaseDevice(a.io, { id: 1, endpoint: null, keep: 20 }), true);
+  assert.equal(await releaseDevice(a.io, ref(20)), true);
   assert.deepEqual(a.ids(), [2, 3], 'admin 1 bu cihazda bildirim almaz; diğer cihazı sürer');
   // Admin 1 oturum süresi dolduktan sonra tekrar girer: korunur (arka plan bildirimleri sürer).
   const b = fakeDevices(ROWS);
-  assert.equal(await releaseDevice(b.io, { id: 1, endpoint: null, keep: 10 }), true);
+  assert.equal(await releaseDevice(b.io, ref(10)), true);
   assert.deepEqual(b.ids(), [1, 2, 3]);
   // Oyuncu giriş yapar, admin oturumu yok: silinir.
   const c = fakeDevices(ROWS);
-  assert.equal(await releaseDevice(c.io, { id: 1, endpoint: null, keep: null }), true);
+  assert.equal(await releaseDevice(c.io, ref(null)), true);
   assert.deepEqual(c.ids(), [2, 3]);
   // Çıkışta silinememiş kayıt, aynı admin tekrar girse bile koşulsuz silinir (çıkış isteği korunur).
   const d = fakeDevices(ROWS);
-  d.state.pending = [{ id: 1, endpoint: EP('admin1-telefon'), keep: null }];
+  d.state.pending = [logoutRef(1, EP('admin1-telefon'), 10)];
   assert.equal(await releaseDevice(d.io, null), true);
   assert.deepEqual(d.ids(), [2, 3]);
 });
 
-test('bekleyen temizlik çerezi doğrulanır: hatalı id/endpoint atılır, en fazla MAX_PENDING kayıt', () => {
-  assert.deepEqual(parsePending([{ id: 5, endpoint: EP('x'), keep: null }]), [{ id: 5, endpoint: EP('x'), keep: null }]);
-  assert.deepEqual(parsePending([{ id: -1, endpoint: 'https://127.0.0.1/x', keep: 'a' }, { id: 7 }]), [{ id: 7, endpoint: null, keep: null }]);
+test('bekleyen temizlik çerezi doğrulanır: hatalı id/endpoint/sahip atılır, en fazla MAX_PENDING kayıt', () => {
+  assert.deepEqual(parsePending([{ id: 5, endpoint: EP('x'), owner: 10, keep: null }]), [{ id: 5, endpoint: EP('x'), owner: 10, keep: null }]);
+  assert.deepEqual(parsePending([{ id: 5, endpoint: EP('x') }]), [{ id: 5, endpoint: null, owner: null, keep: null }], 'sahipsiz endpoint atılır');
+  assert.deepEqual(parsePending([{ id: -1, endpoint: 'https://127.0.0.1/x', owner: 10, keep: 'a' }, { id: 7 }]), [{ id: 7, endpoint: null, owner: null, keep: null }]);
   assert.deepEqual(parsePending('x'), []);
   assert.deepEqual(parsePending(null), []);
   assert.equal(parsePending(Array.from({ length: 9 }, (_, i) => ({ id: i + 1 }))).length, MAX_PENDING);
@@ -406,12 +452,18 @@ test('çıkışta tarayıcı aboneliği bırakılır; başarısız olsa veya yan
 
 test('çıkış ve giriş akışı (kaynak kod): bilgi kaybolmadan, çıkış her durumda tamamlanır', () => {
   const logout = ACTIONS.slice(ACTIONS.indexOf('export async function logout('), ACTIONS.indexOf("redirect('/hesap')"));
-  // Cihaz çerezi + tarayıcı endpoint'i koşulsuz silinir; hata releaseDevice içinde bekleyen temizliğe dönüşür, çıkış sürer.
-  assert.match(logout, /const id = await deviceSubscription\(\);\s*const endpoint = validEndpoint\(sent\) \? sent : null;\s*await releaseDevice\(deviceIO, \{ id, endpoint, keep: null \}\);\s*await forgetDeviceSubscription\(\);[^\n]*\n\s*await clearSessions\(\);/);
+  // Yetki sunucuda: imzalı cihaz çerezi + veritabanında doğrulanmış admin oturumu (getViewer); hata releaseDevice içinde
+  // bekleyen temizliğe dönüşür, çıkış sürer.
+  assert.match(logout, /const ref = logoutRef\(await deviceSubscription\(\), sent, \(await getViewer\(\)\)\.adminId\);\s*await releaseDevice\(deviceIO, ref\);\s*await forgetDeviceSubscription\(\);[^\n]*\n\s*await clearSessions\(\);/);
+  assert.ok(logout.indexOf('getViewer()') < logout.indexOf('clearSessions()'), 'oturum kapatılmadan önce sahip doğrulanır');
   assert.ok(!/catch \{\s*\/\/ çıkış her durumda/.test(ACTIONS), 'hata sessizce yutulmaz');
-  // remove: yalnızca id/endpoint (diğer cihazlar korunur), keep adminine ait kayıt korunur.
+  // remove: id yalnızca imzalı çerezden; endpoint yalnızca sahibiyle (admin_id = owner) — istemci adresi tek başına silmez.
   assert.match(ACTIONS, /return ref\.keep === null \? q : q\.neq\('admin_id', ref\.keep\);/);
-  assert.match(ACTIONS, /if \(ref\.id !== null\) must\(await del\(\)\.eq\('id', ref\.id\)\);\s*if \(ref\.endpoint !== null\) must\(await del\(\)\.eq\('endpoint', ref\.endpoint\)\);/);
+  assert.match(ACTIONS, /if \(ref\.id !== null\) must\(await del\(\)\.eq\('id', ref\.id\)\);/);
+  assert.match(ACTIONS, /if \(ref\.endpoint !== null && ref\.owner !== null\) must\(await del\(\)\.eq\('endpoint', ref\.endpoint\)\.eq\('admin_id', ref\.owner\)\);/);
+  assert.equal([...ACTIONS.matchAll(/\.eq\('endpoint'/g)].length, [...ACTIONS.matchAll(/\.eq\('endpoint', [^)]*\)\.eq\('admin_id', /g)].length, 'endpoint ile her sorgu admin_id ile sınırlı');
+  assert.match(ACTIONS.slice(ACTIONS.indexOf('async function releaseThisDevice('), ACTIONS.indexOf('export async function logout(')), /\{ id, endpoint: null, owner: null, keep \}/, 'girişte istemci adresi kullanılmaz');
+  assert.match(ACTIONS, /if \(id !== null && keep === null\) await forgetDeviceSubscription\(\);/, 'koşulsuz kaldırmadan sonra eski cihaz çerezi kalmaz');
   // Giriş: oturum açılmadan önce hesap değişimi temizliği; admin için giriş yapan admin, oyuncu için açık admin oturumu korunur.
   const admin = fn('adminLogin');
   assert.ok(admin.indexOf('await releaseThisDevice(row.id);') > admin.indexOf('checkAdminLogin') && admin.indexOf('await releaseThisDevice(row.id);') < admin.indexOf("setSession('admin'"));

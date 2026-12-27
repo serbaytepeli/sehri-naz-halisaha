@@ -170,10 +170,29 @@ const host = (endpoint: string) => {
 /* ---------- Cihaz kaydını kaldırma (çıkış, hesap değişimi) ---------- */
 
 /**
- * Silinecek bu cihaz kaydı: imzalı cihaz çerezindeki id ve/veya tarayıcının bildirdiği endpoint.
- * keep: bu admine ait kayıt korunur (aynı admin tekrar giriş yaptı); null: koşulsuz silinir (çıkış).
+ * Silinecek bu cihaz kaydı. Yetki yalnızca sunucuda doğrulanmış kimliklerden gelir:
+ * - id: imzalı (HMAC) cihaz çerezindeki kayıt; bu tarayıcıda kaydedilmiş abonelik (istemci değiştiremez).
+ * - endpoint + owner: tarayıcının bildirdiği adres YALNIZCA doğrulanmış admin oturumunun sahibi (owner) ile birlikte
+ *   kullanılır; silme `admin_id = owner` koşuluyla yapılır. Owner yoksa endpoint hiçbir zaman silme için kullanılmaz.
+ * - keep: bu admine ait kayıt korunur (aynı admin tekrar giriş yaptı); null: koşulsuz silinir (çıkış).
  */
-export type DeviceRef = { id: number | null; endpoint: string | null; keep: number | null };
+export type DeviceRef = { id: number | null; endpoint: string | null; owner: number | null; keep: number | null };
+
+const posInt = (v: unknown) => (Number.isSafeInteger(v) && (v as number) > 0 ? (v as number) : null);
+
+/**
+ * Çıkışta silinecek kaydın yetkisi. deviceId: imzalı cihaz çerezi; sessionAdmin: veritabanında doğrulanmış admin
+ * oturumu (getViewer). İstemcinin gönderdiği endpoint tek başına hiçbir şey sildirmez: yalnızca admin oturumu varken,
+ * o adminin kendi kaydıyla sınırlı olarak kullanılır (cihaz çerezi kaybolduysa yedek yol).
+ */
+export function logoutRef(deviceId: number | null, sentEndpoint: unknown, sessionAdmin: number | null): DeviceRef {
+  const owner = posInt(sessionAdmin);
+  const endpoint = owner !== null && validEndpoint(sentEndpoint) ? sentEndpoint : null;
+  return { id: posInt(deviceId), endpoint, owner: endpoint === null ? null : owner, keep: null };
+}
+
+/** Bu kayıtla silinecek bir şey var mı (endpoint yalnızca sahibiyle birlikte sayılır). */
+const actionable = (r: DeviceRef) => r.id !== null || (r.endpoint !== null && r.owner !== null);
 
 export type DeviceIO = {
   /** Önceki başarısız temizlikler (imzalı çerez). */
@@ -194,7 +213,7 @@ export const MAX_PENDING = 3;
  */
 export async function releaseDevice(io: DeviceIO, extra: DeviceRef | null): Promise<boolean> {
   const before = await io.pending();
-  const todo = extra && (extra.id !== null || extra.endpoint !== null) ? [...before, extra] : before;
+  const todo = extra && actionable(extra) ? [...before, extra] : before;
   if (!todo.length) return true; // silinecek kayıt yok: veritabanına gidilmez
   const left: DeviceRef[] = [];
   for (const ref of todo) {
@@ -211,10 +230,13 @@ export async function releaseDevice(io: DeviceIO, extra: DeviceRef | null): Prom
 /** Çerezden okunan bekleyen listeyi doğrular (bilinmeyen/hatalı alan atılır). */
 export function parsePending(input: unknown): DeviceRef[] {
   if (!Array.isArray(input)) return [];
-  const int = (v: unknown) => (Number.isSafeInteger(v) && (v as number) > 0 ? (v as number) : null);
   return input
     .map((r) => (r && typeof r === 'object' ? (r as Record<string, unknown>) : {}))
-    .map((r) => ({ id: int(r.id), endpoint: validEndpoint(r.endpoint) ? r.endpoint : null, keep: int(r.keep) }))
-    .filter((r) => r.id !== null || r.endpoint !== null)
+    .map((r) => {
+      const owner = posInt(r.owner);
+      const endpoint = owner !== null && validEndpoint(r.endpoint) ? r.endpoint : null; // sahipsiz endpoint atılır
+      return { id: posInt(r.id), endpoint, owner: endpoint === null ? null : owner, keep: posInt(r.keep) };
+    })
+    .filter(actionable)
     .slice(-MAX_PENDING);
 }

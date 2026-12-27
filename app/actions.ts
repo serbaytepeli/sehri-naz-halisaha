@@ -15,6 +15,7 @@ import {
   type AttendanceChange,
   type DeviceIO,
   type DeviceRef,
+  logoutRef,
   type RosterChange,
   type Snapshot,
 } from '@/lib/push';
@@ -97,33 +98,37 @@ const deviceIO: DeviceIO = {
   pending: pendingCleanup,
   savePending: setPendingCleanup,
   async remove(ref: DeviceRef) {
-    // keep: o admine ait kayıt korunur (aynı admin tekrar giriş yaptı). Diğer cihazlara dokunulmaz (yalnızca id/endpoint).
+    // keep: o admine ait kayıt korunur (aynı admin tekrar giriş yaptı). Diğer cihazlara dokunulmaz.
     const del = () => {
       const q = db().from('push_subscriptions').delete();
       return ref.keep === null ? q : q.neq('admin_id', ref.keep);
     };
+    // id: imzalı cihaz çerezinden (sunucunun verdiği, bu tarayıcıya ait kayıt).
     if (ref.id !== null) must(await del().eq('id', ref.id));
-    if (ref.endpoint !== null) must(await del().eq('endpoint', ref.endpoint));
+    // endpoint: yalnızca doğrulanmış admin oturumunun KENDİ kaydı (sahiplik kontrolü veritabanı koşulunda).
+    if (ref.endpoint !== null && ref.owner !== null) must(await del().eq('endpoint', ref.endpoint).eq('admin_id', ref.owner));
   },
 };
 
 /** Girişte: bu cihazın kaydı keep adminine ait değilse kaldırılır; bekleyen temizlikler de denenir. Girişi engellemez. */
 async function releaseThisDevice(keep: number | null) {
   const id = await deviceSubscription();
-  await releaseDevice(deviceIO, id === null ? null : { id, endpoint: null, keep });
+  await releaseDevice(deviceIO, id === null ? null : { id, endpoint: null, owner: null, keep });
+  // Koşulsuz kaldırıldıysa cihaz çerezi de bırakılır (silinemediyse id bekleyen temizlik çerezinde).
+  if (id !== null && keep === null) await forgetDeviceSubscription();
 }
 
 /**
- * Çıkış: önce tarayıcı aboneliği istemcide bırakılır (components/push.tsx LogoutButton), sonra bu cihazın kaydı
- * cihaz çerezindeki id ve tarayıcının bildirdiği endpoint ile koşulsuz silinir. Veritabanına ulaşılamasa bile çıkış
- * tamamlanır; kayıt bilgisi bekleyen temizlik çerezine taşınır ve kullanıcıya uyarı gösterilir (layout).
+ * Çıkış: önce tarayıcı aboneliği istemcide bırakılır (components/push.tsx LogoutButton), sonra bu cihazın kaydı silinir:
+ * imzalı cihaz çerezindeki id ile; tarayıcının bildirdiği endpoint ile yalnızca admin oturumu doğrulanmışsa ve kayıt
+ * o admine aitse (logoutRef). Veritabanına ulaşılamasa bile çıkış tamamlanır; yetkisi doğrulanmış kayıt bilgisi
+ * imzalı bekleyen temizlik çerezine taşınır ve kullanıcıya uyarı gösterilir (layout).
  * JavaScript yoksa form doğrudan gönderilir (FormData): yalnızca cihaz çerezi kullanılır.
  */
 export async function logout(input?: unknown) {
   const sent = input && typeof input === 'object' && !(input instanceof FormData) ? (input as { endpoint?: unknown }).endpoint : null;
-  const id = await deviceSubscription();
-  const endpoint = validEndpoint(sent) ? sent : null;
-  await releaseDevice(deviceIO, { id, endpoint, keep: null });
+  const ref = logoutRef(await deviceSubscription(), sent, (await getViewer()).adminId);
+  await releaseDevice(deviceIO, ref);
   await forgetDeviceSubscription(); // bilgi gerekiyorsa bekleyen temizlik çerezinde
   await clearSessions();
   revalidatePath('/', 'layout');
