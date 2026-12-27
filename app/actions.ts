@@ -4,13 +4,39 @@ import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { checkAdminLogin, type AdminRow } from '@/lib/crypto';
 import { db, errorMessage, must, UserError } from '@/lib/db';
+import { getPushConfig, notifyAdmins, sendTestTo } from '@/lib/notify';
+import {
+  parseSubscription,
+  releaseDevice,
+  rosterPush,
+  testPush,
+  unavailablePush,
+  validEndpoint,
+  type AttendanceChange,
+  type DeviceIO,
+  type DeviceRef,
+  logoutRef,
+  type RosterChange,
+  type Snapshot,
+} from '@/lib/push';
 import { getMatch } from '@/lib/queries';
 import { attendanceShare, resultShare, rosterShare, type Share } from '@/lib/share';
-import { clearSessions, clientKey, getViewer, setSession } from '@/lib/session';
+import {
+  clearSessions,
+  clientKey,
+  deviceSubscription,
+  forgetDeviceSubscription,
+  getViewer,
+  pendingCleanup,
+  setDeviceSubscription,
+  setPendingCleanup,
+  setSession,
+} from '@/lib/session';
 import { fromLocalInput, normalizeName, normalizePhone, parseFlag, parseIdList, parseNonNegInt, type Team } from '@/lib/utils';
 
 /** share: yalnızca başarılı işlemden sonra, işlemden hemen sonra okunan kayıtlı veriden üretilen WhatsApp mesajı (lib/share.ts). */
-export type State = { error?: string; ok?: string; share?: Share } | null;
+/** on: bu cihazın bildirim aboneliği oturumdaki admine ait mi (yalnızca bildirim ayarlarında). */
+export type State = { error?: string; ok?: string; share?: Share; on?: boolean } | null;
 
 const str = (fd: FormData, key: string) => String(fd.get(key) ?? '');
 const id = (fd: FormData) => {
@@ -33,6 +59,8 @@ export async function playerLogin(_: State, fd: FormData): Promise<State> {
   try {
     await rateLimit(await clientKey('player'), 20, 600);
     const playerId = must(await db().rpc('player_login', { p_first: first, p_last: last, p_phone: phone }));
+    // Hesap değişimi: bu cihazdaki admin bildirim kaydı, yalnızca aynı cihazda o adminin oturumu hâlâ açıksa korunur.
+    await releaseThisDevice((await getViewer()).adminId);
     await setSession('player', playerId);
   } catch (e) {
     return { error: errorMessage(e) };
@@ -53,6 +81,8 @@ export async function adminLogin(_: State, fd: FormData): Promise<State> {
     );
     // Kullanıcı yok, pasif veya şifre yanlış: hepsinde aynı mesaj (hesap varlığı sızmaz).
     if (!checkAdminLogin(row, str(fd, 'password'))) return { error: 'Kullanıcı adı veya şifre hatalı.' };
+    // Hesap değişimi: bu cihaz başka bir admine kayıtlıysa kaydı kaldırılır; aynı admin tekrar girdiyse korunur.
+    await releaseThisDevice(row.id);
     await setSession('admin', row.id, row.password_hash);
   } catch (e) {
     return { error: errorMessage(e) };
@@ -60,9 +90,56 @@ export async function adminLogin(_: State, fd: FormData): Promise<State> {
   redirect('/admin');
 }
 
-export async function logout() {
+/* ---------- Cihaz bildirim kaydını kaldırma ----------
+ * Silinecek kayıt bilgisi hiçbir zaman sessizce kaybolmaz: veritabanına ulaşılamazsa imzalı "bekleyen temizlik"
+ * çerezinde kalır ve sonraki sayfa açılışında (uyarı + Tekrar Dene), girişte veya çıkışta yeniden denenir.
+ */
+const deviceIO: DeviceIO = {
+  pending: pendingCleanup,
+  savePending: setPendingCleanup,
+  async remove(ref: DeviceRef) {
+    // keep: o admine ait kayıt korunur (aynı admin tekrar giriş yaptı). Diğer cihazlara dokunulmaz.
+    const del = () => {
+      const q = db().from('push_subscriptions').delete();
+      return ref.keep === null ? q : q.neq('admin_id', ref.keep);
+    };
+    // id: imzalı cihaz çerezinden (sunucunun verdiği, bu tarayıcıya ait kayıt).
+    if (ref.id !== null) must(await del().eq('id', ref.id));
+    // endpoint: yalnızca doğrulanmış admin oturumunun KENDİ kaydı (sahiplik kontrolü veritabanı koşulunda).
+    if (ref.endpoint !== null && ref.owner !== null) must(await del().eq('endpoint', ref.endpoint).eq('admin_id', ref.owner));
+  },
+};
+
+/** Girişte: bu cihazın kaydı keep adminine ait değilse kaldırılır; bekleyen temizlikler de denenir. Girişi engellemez. */
+async function releaseThisDevice(keep: number | null) {
+  const id = await deviceSubscription();
+  await releaseDevice(deviceIO, id === null ? null : { id, endpoint: null, owner: null, keep });
+  // Koşulsuz kaldırıldıysa cihaz çerezi de bırakılır (silinemediyse id bekleyen temizlik çerezinde).
+  if (id !== null && keep === null) await forgetDeviceSubscription();
+}
+
+/**
+ * Çıkış: önce tarayıcı aboneliği istemcide bırakılır (components/push.tsx LogoutButton), sonra bu cihazın kaydı silinir:
+ * imzalı cihaz çerezindeki id ile; tarayıcının bildirdiği endpoint ile yalnızca admin oturumu doğrulanmışsa ve kayıt
+ * o admine aitse (logoutRef). Veritabanına ulaşılamasa bile çıkış tamamlanır; yetkisi doğrulanmış kayıt bilgisi
+ * imzalı bekleyen temizlik çerezine taşınır ve kullanıcıya uyarı gösterilir (layout).
+ * JavaScript yoksa form doğrudan gönderilir (FormData): yalnızca cihaz çerezi kullanılır.
+ */
+export async function logout(input?: unknown) {
+  const sent = input && typeof input === 'object' && !(input instanceof FormData) ? (input as { endpoint?: unknown }).endpoint : null;
+  const ref = logoutRef(await deviceSubscription(), sent, (await getViewer()).adminId);
+  await releaseDevice(deviceIO, ref);
+  await forgetDeviceSubscription(); // bilgi gerekiyorsa bekleyen temizlik çerezinde
   await clearSessions();
+  revalidatePath('/', 'layout');
   redirect('/hesap');
+}
+
+/** Bekleyen cihaz kaydı temizliğini yeniden dener (uyarıdaki "Tekrar Dene" ve sayfa açılışı). Yalnızca imzalı çerezdeki kayıtlar. */
+export async function retryPushCleanup(): Promise<{ ok: boolean }> {
+  const ok = await releaseDevice(deviceIO, null);
+  if (ok) revalidatePath('/', 'layout');
+  return { ok };
 }
 
 /** Her admin işlemi sunucu tarafında admin oturumu ile doğrulanır. */
@@ -95,14 +172,18 @@ function int(fd: FormData, key: string): number {
 export async function createMatch(_: State, fd: FormData) {
   const copy = fd.get('copy') === '1';
   return admin(copy ? 'Maç oluşturuldu, önceki maçın kadrosu kopyalandı.' : 'Maç oluşturuldu.', async () => {
-    must(
-      await db().rpc('create_match', {
+    // create_match ile aynı işlemde yeni maçın kadro özeti döner: kopyalanan kadro 7+7 ise "Kadrolar tamamlandı!"
+    // (yeni maç kadrosuz başlar; boş → 7+7 gerçek bir tamamlanmadır).
+    const created = must<{ id: number; after: Snapshot | null }>(
+      await db().rpc('create_match_event', {
         p_date: matchDate(fd),
         p_copy_from: copy ? int(fd, 'source') : null,
         p_source_version: copy ? int(fd, 'source_version') : null,
         p_source_players: copy ? sourcePlayers(fd) : null,
       }),
     );
+    const after = created.after;
+    notifyAdmins(after && rosterPush(created.id, { before: { ...after, blue: 0, orange: 0 }, after }));
   });
 }
 
@@ -136,9 +217,11 @@ export async function saveRoster(_: State, fd: FormData) {
       if (!key.startsWith('t_') || !Number.isSafeInteger(playerId) || typeof value !== 'string' || !(value in teams)) continue;
       teams[value as Team].push(playerId);
     }
-    must(
-      await db().rpc('save_roster', {
-        p_match: id(fd),
+    const matchId = id(fd);
+    // save_roster ile aynı işlemde kayıttan önceki ve sonraki kadro özeti döner (lib/push.ts rosterPush).
+    const change = must<RosterChange>(
+      await db().rpc('save_roster_event', {
+        p_match: matchId,
         p_blue: teams.BLUE,
         p_orange: teams.ORANGE,
         p_subs: teams.SUBSTITUTE,
@@ -147,6 +230,7 @@ export async function saveRoster(_: State, fd: FormData) {
         p_version: int(fd, 'version'),
       }),
     );
+    notifyAdmins(rosterPush(matchId, change)); // yalnızca kayıt başarılı olduktan sonra
   });
 }
 
@@ -176,16 +260,18 @@ export async function setAttendance(_: State, fd: FormData): Promise<State> {
   if (available === null) return { error: 'Geçersiz işlem. Sayfayı yenileyip tekrar deneyin.' };
   try {
     const matchId = id(fd);
-    // Önceki liste: paylaşım yalnızca durum gerçekten değiştiyse üretilir (tekrar gönderimde yeni olay yok).
-    const before = must<{ team: Team } | null>(
-      await db().from('match_players').select('team').eq('match_id', matchId).eq('player_id', playerId).maybeSingle(),
+    // Önceki liste aynı işlemde (set_attendance_event) okunur: paylaşım ve admin bildirimi yalnızca durum gerçekten
+    // değiştiyse üretilir (tekrar gönderimde veya eşzamanlı ikinci istekte yeni olay yok).
+    const change = must<AttendanceChange>(
+      await db().rpc('set_attendance_event', { p_match: matchId, p_player: playerId, p_available: available }),
     );
-    const team = must<Team>(await db().rpc('set_attendance', { p_match: matchId, p_player: playerId, p_available: available }));
+    const { team, from } = change;
     if (!available) {
+      notifyAdmins(unavailablePush(matchId, change)); // kayıt işlendi; gönderim yanıttan sonra
       const ok = 'Katılamayacağın bildirildi. Yönetici kadroyu yeniden düzenleyebilir.';
-      if (!before || before.team === 'UNAVAILABLE') return { ok };
+      if (!from || from === 'UNAVAILABLE') return { ok };
       // Mesaj, kaydedilmiş güncel kadrodan üretilir.
-      return { ok, ...withShare(await getMatch(matchId), (m) => attendanceShare(m, playerId, before.team)) };
+      return { ok, ...withShare(await getMatch(matchId), (m) => attendanceShare(m, playerId, from)) };
     }
     return { ok: team === 'SUBSTITUTE' ? 'Katılım durumun güncellendi. Yedek listesine eklendin.' : 'Zaten kadrodasın.' };
   } catch (e) {
@@ -213,4 +299,77 @@ export async function shareRoster(matchId: number) {
 function withShare<M>(m: M | null, build: (m: M) => Share | null): { share?: Share } {
   const share = m && build(m);
   return share ? { share } : {};
+}
+
+/* ---------- Admin bildirim ayarları (Web Push) ----------
+ * Abonelik her zaman oturumdaki admine yazılır; istemciden admin id'si alınmaz. Endpoint yalnızca bilinen push
+ * servislerinden olabilir (lib/push.ts validEndpoint). Bir cihaz yalnızca bir admine aittir: aynı cihazda başka bir
+ * admin bildirimleri etkinleştirirse cihaz ona geçer, önceki admin o cihazda bildirim almaz.
+ */
+
+async function sessionAdmin(): Promise<number> {
+  const { adminId } = await getViewer();
+  if (adminId === null) throw new UserError('Bu işlem için admin girişi gerekir.');
+  return adminId;
+}
+
+export async function savePushSubscription(input: unknown) {
+  return admin('Bildirimler etkinleştirildi.', async () => {
+    if (!getPushConfig()) throw new UserError('Bildirim servisi henüz yapılandırılmadı.');
+    const sub = parseSubscription(input);
+    if (!sub) throw new UserError('Bu tarayıcının bildirim aboneliği geçersiz. Sayfayı yenileyip tekrar deneyin.');
+    const adminId = await sessionAdmin();
+    await rateLimit(`push-save:${adminId}`, 20, 600);
+    const row = must<{ id: number }>(
+      await db()
+        .from('push_subscriptions')
+        .upsert({ admin_id: adminId, ...sub, updated_at: new Date().toISOString() }, { onConflict: 'endpoint' })
+        .select('id')
+        .single(),
+    );
+    await setDeviceSubscription(row.id);
+    return { on: true };
+  });
+}
+
+/** Yalnızca bu adminin bu cihazdaki aboneliği silinir. */
+export async function removePushSubscription(endpoint: unknown) {
+  return admin('Bildirimler kapatıldı.', async () => {
+    const adminId = await sessionAdmin();
+    if (validEndpoint(endpoint)) must(await db().from('push_subscriptions').delete().eq('endpoint', endpoint).eq('admin_id', adminId));
+    return { on: false };
+  });
+}
+
+/** Bu cihazın aboneliği oturumdaki admine kayıtlı mı? Yalnızca okur (başka adminin kaydı hakkında bilgi vermez). */
+export async function pushStatus(endpoint: unknown) {
+  return admin('', async () => {
+    const adminId = await sessionAdmin();
+    if (!validEndpoint(endpoint)) return { on: false };
+    const row = must<{ id: number } | null>(
+      await db().from('push_subscriptions').select('id').eq('endpoint', endpoint).eq('admin_id', adminId).maybeSingle(),
+    );
+    if (row) await setDeviceSubscription(row.id); // çıkışta bu cihazın aboneliği silinebilsin
+    return { on: row !== null };
+  });
+}
+
+/** Test bildirimi yalnızca bu adminin bu cihazına gönderilir. */
+export async function sendTestPush(endpoint: unknown) {
+  return admin('✅ Test bildirimi başarılı! Şehri Naz Halısaha bildirimleri etkin.', async () => {
+    const cfg = getPushConfig();
+    if (!cfg) throw new UserError('Bildirim servisi henüz yapılandırılmadı.');
+    const adminId = await sessionAdmin();
+    const off = 'Bu cihazda bildirimler etkin değil. Önce bildirimleri etkinleştirin.';
+    if (!validEndpoint(endpoint)) throw new UserError(off);
+    await rateLimit(`push-test:${adminId}`, 10, 600);
+    const sub = must<{ id: number; endpoint: string; p256dh: string; auth: string } | null>(
+      await db().from('push_subscriptions').select('id, endpoint, p256dh, auth').eq('endpoint', endpoint).eq('admin_id', adminId).maybeSingle(),
+    );
+    if (!sub) throw new UserError(off);
+    const result = await sendTestTo(cfg, sub, testPush());
+    if (result === 'removed') throw new UserError('Bu cihazın bildirim aboneliği geçersiz olmuş. Bildirimleri yeniden etkinleştirin.');
+    if (result === 'failed') throw new UserError('Test bildirimi gönderilemedi. Lütfen biraz sonra tekrar deneyin.');
+    return { on: true };
+  });
 }

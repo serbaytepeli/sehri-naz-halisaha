@@ -1,8 +1,23 @@
 import Link from 'next/link';
-import { adminLogin, createMatch, saveRoster, setMatchStatus, setResult, shareRoster, togglePlayer, updateMatchDate } from '@/app/actions';
+import {
+  adminLogin,
+  createMatch,
+  pushStatus,
+  removePushSubscription,
+  savePushSubscription,
+  saveRoster,
+  sendTestPush,
+  setMatchStatus,
+  setResult,
+  shareRoster,
+  togglePlayer,
+  updateMatchDate,
+} from '@/app/actions';
 import { Form, MatchTools } from '@/components/client';
+import { PushSettings } from '@/components/push';
 import { ResultText, StatusBadge } from '@/components/ui';
 import { db, must } from '@/lib/db';
+import { getPushConfig } from '@/lib/notify';
 import { getCopySource, getMatch } from '@/lib/queries';
 import { getViewer } from '@/lib/session';
 import { formatDate, formatDay, formatTime, fromLocalInput, fullName, hasStarted, nextWednesday, toLocalInput, type Result, type Status, type Team } from '@/lib/utils';
@@ -112,6 +127,15 @@ export default async function AdminPage({ searchParams }: PageProps<'/admin'>) {
           </Form>
         ))}
       </section>
+
+      {/* Yalnızca açık anahtar istemciye verilir; özel anahtar sunucuda kalır. */}
+      <PushSettings
+        publicKey={getPushConfig()?.publicKey ?? null}
+        save={savePushSubscription}
+        remove={removePushSubscription}
+        status={pushStatus}
+        test={sendTestPush}
+      />
     </>
   );
 }

@@ -5,6 +5,7 @@ import {
   adminFingerprint,
   adminSessionValid,
   hashKey,
+  safeEqual,
   SESSION_MAX_AGE,
   signToken,
   verifyToken,
@@ -12,6 +13,7 @@ import {
   type Role,
 } from '@/lib/crypto';
 import { db, must } from '@/lib/db';
+import { MAX_PENDING, parsePending, type DeviceRef } from '@/lib/push';
 
 const COOKIE: Record<Role, string> = { player: 'oturum', admin: 'yonetici' };
 
@@ -34,30 +36,96 @@ export async function setSession(role: Role, id?: number, passwordHash?: string)
   });
 }
 
+/** Oyuncu ve admin oturumlarını kapatır. Cihaz bildirim kaydı ayrıca kaldırılır (app/actions.ts logout). */
 export async function clearSessions() {
   const c = await cookies();
   c.delete(COOKIE.player);
   c.delete(COOKIE.admin);
 }
 
-/** Admin oturumu her istekte veritabanından doğrulanır: hesap aktif ve şifre değişmemiş olmalı. */
-async function adminValid(token: string | undefined): Promise<boolean> {
+/**
+ * Bu cihazın bildirim aboneliği (push_subscriptions.id), imzalı ve httpOnly çerezde. Çıkışta bu cihazın aboneliğini
+ * silmek için kullanılır (paylaşılan cihazda çıkış yapan adminin bildirimleri o cihaza gelmeye devam etmez).
+ * İmza sayesinde çerez değiştirilerek başka bir aboneliğin id'si verilemez.
+ */
+const DEVICE = 'bildirim';
+const deviceSig = (id: number) => hashKey(`push:${id}`, secret());
+
+export async function setDeviceSubscription(id: number) {
+  (await cookies()).set(DEVICE, `${id}.${deviceSig(id)}`, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: process.env.NODE_ENV === 'production',
+    path: '/',
+    maxAge: 60 * 60 * 24 * 400,
+  });
+}
+
+export async function deviceSubscription(): Promise<number | null> {
+  const [id, sig] = ((await cookies()).get(DEVICE)?.value ?? '').split('.');
+  const n = Number(id);
+  return Number.isSafeInteger(n) && n > 0 && typeof sig === 'string' && safeEqual(sig, deviceSig(n)) ? n : null;
+}
+
+export async function forgetDeviceSubscription() {
+  (await cookies()).delete(DEVICE);
+}
+
+/**
+ * Silinemeyen cihaz kayıtları (veritabanına ulaşılamadı): imzalı, httpOnly çerezde saklanır; bilgi kaybolmaz ve
+ * sonraki istekte (sayfa açılışı, giriş, çıkış) yeniden denenir. İmza: çerez değiştirilerek başka bir kayıt silinemez.
+ */
+const PENDING = 'bildirim_sil';
+const pendingSig = (payload: string) => hashKey(`pushdel:${payload}`, secret());
+
+export async function pendingCleanup(): Promise<DeviceRef[]> {
+  const [payload, sig] = ((await cookies()).get(PENDING)?.value ?? '').split('.');
+  if (!payload || !sig || !safeEqual(sig, pendingSig(payload))) return [];
+  try {
+    return parsePending(JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')));
+  } catch {
+    return [];
+  }
+}
+
+export async function setPendingCleanup(refs: DeviceRef[]) {
+  const c = await cookies();
+  if (!refs.length) return void c.delete(PENDING);
+  // Çerez boyutu (~4 KB) aşılmasın: sığmazsa en eski kayıt bırakılır (en yenisi her zaman saklanır).
+  let list = refs.slice(-MAX_PENDING);
+  let payload = Buffer.from(JSON.stringify(list)).toString('base64url');
+  while (payload.length > 3000 && list.length > 1) {
+    list = list.slice(1);
+    payload = Buffer.from(JSON.stringify(list)).toString('base64url');
+  }
+  c.set(PENDING, `${payload}.${pendingSig(payload)}`, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: process.env.NODE_ENV === 'production',
+    path: '/',
+    maxAge: 60 * 60 * 24 * 30,
+  });
+}
+
+/** Admin oturumu her istekte veritabanından doğrulanır: hesap aktif ve şifre değişmemiş olmalı. Geçerliyse admin id'si. */
+async function adminValid(token: string | undefined): Promise<number | null> {
   const p = verifyToken(token, 'admin', secret());
-  if (!p || typeof p.id !== 'number') return false; // admin id'si olmayan eski oturumlar yeniden giriş ister
+  if (!p || typeof p.id !== 'number') return null; // admin id'si olmayan eski oturumlar yeniden giriş ister
   try {
     const row = must<AdminRow | null>(
       await db().from('admins').select('id, password_hash, is_active').eq('id', p.id).maybeSingle(),
     );
-    return adminSessionValid(p, row, secret());
+    return adminSessionValid(p, row, secret()) ? p.id : null;
   } catch {
-    return false; // doğrulanamazsa yetki verilmez
+    return null; // doğrulanamazsa yetki verilmez
   }
 }
 
 export const getViewer = cache(async () => {
   const c = await cookies();
   const player = verifyToken(c.get(COOKIE.player)?.value, 'player', secret());
-  return { playerId: player?.id ?? null, admin: await adminValid(c.get(COOKIE.admin)?.value) };
+  const adminId = await adminValid(c.get(COOKIE.admin)?.value);
+  return { playerId: player?.id ?? null, admin: adminId !== null, adminId };
 });
 
 /** Oyuncu veya admin girişi yoksa giriş sayfasına yönlendirir. */
